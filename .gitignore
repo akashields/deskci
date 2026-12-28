@@ -1,0 +1,30 @@
+# Binaries & build outputs
+/dist/
+*.exe
+/anvil
+/anvil-*
+
+# Runtime data
+.anvil/
+*.db
+*.db-shm
+*.db-wal
+
+# Node / Web UI
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+internal/server/ui_dist/*
+!internal/server/ui_dist/.gitkeep
+
+# .NET build outputs (examples)
+**/bin/
+**/obj/
+**/artifacts/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.code-workspace

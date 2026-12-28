@@ -1,0 +1,76 @@
+name: Enterprise .NET Suite (Local Anvil Build)
+buildNumberFormat: "27.1.$(Date:yyyyMMdd)$(Rev:r)"
+artifactsDir: artifacts/nupkg
+
+parameters:
+  - name: configuration
+    displayName: Build Configuration
+    type: string
+    default: Debug
+    values: [Debug, Release]
+  - name: runTests
+    displayName: Run Unit Tests
+    type: boolean
+    default: true
+  - name: simulateFailure
+    displayName: Simulate Failure in Domain_Orders (tests Retry Failed)
+    type: boolean
+    default: false
+
+variables:
+  Major: "27"
+  Minor: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+locks:
+  nuget-restore: 1
+  shared-common-proj: 1
+
+include:
+  - pipelines/domains.yml
+  - pipelines/apps.yml
+
+stages:
+  - stage: Restore
+    displayName: 1. Prepare & Restore
+    jobs:
+      - job: PrepareWorkspace
+        displayName: Prepare NuGet & Build Version
+        locks: [nuget-restore]
+        steps:
+          - name: Initialize Artifacts & Version
+            pwsh: |
+              $artDir = "$(Anvil.ArtifactsDir)"
+              New-Item -ItemType Directory -Force -Path $artDir | Out-Null
+              $esc = [char]27
+              Write-Host "$esc[36m==> Preparing suite build $(Build.BuildNumber) (Config: ${{ parameters.configuration }})$esc[0m"
+              Write-Host "##vso[task.setvariable variable=PackageVersion;isOutput=true]$(Build.BuildNumber)"
+              Start-Sleep -Milliseconds 350
+
+  - stage: CoreLibraries
+    displayName: 2. Core Libraries (.nupkg)
+    dependsOn: [Restore]
+    jobs:
+      - template: templates/library.yml
+        with:
+          configuration: "${{ parameters.configuration }}"
+          matrix:
+            - { name: Lib_Foundation, project: src/Libs/Foundation/Foundation.csproj, dependsOn: [PrepareWorkspace] }
+            - { name: Lib_Data,       project: src/Libs/Data/Data.csproj,             dependsOn: [Lib_Foundation] }
+            - { name: Lib_Messaging,  project: src/Libs/Messaging/Messaging.csproj,   dependsOn: [Lib_Foundation] }
+            - { name: Lib_Domain,     project: src/Libs/Domain/Domain.csproj,         dependsOn: [Lib_Data] }
+
+  - stage: Package
+    displayName: 5. Suite Summary
+    dependsOn: [Applications]
+    jobs:
+      - job: PublishSuiteManifest
+        displayName: Verify Shipped NuPkgs
+        steps:
+          - name: List Produced NuPkgs
+            pwsh: |
+              $esc = [char]27
+              Write-Host "$esc[32m==> Build $(Build.BuildNumber) Complete! Produced packages:$esc[0m"
+              Get-ChildItem "$(Anvil.ArtifactsDir)" -Filter "*.nupkg" -ErrorAction SilentlyContinue | ForEach-Object {
+                Write-Host "  - $($_.Name) ($($_.Length) bytes)"
+              }

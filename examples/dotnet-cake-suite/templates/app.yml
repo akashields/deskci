@@ -1,0 +1,10 @@
+job: "${{ parameters.name }}"
+displayName: "${{ parameters.name }}"
+dependsOn: "${{ parameters.dependsOn }}"
+steps:
+  - name: Build Application
+    pwsh: |
+      $esc = [char]27
+      Write-Host "$esc[36m==> Building ${{ parameters.name }} (Config: ${{ parameters.configuration }}, Version: $(Build.BuildNumber))$esc[0m"
+      Start-Sleep -Milliseconds 650
+      Write-Host "$esc[32m==> ${{ parameters.name }} ready$esc[0m"

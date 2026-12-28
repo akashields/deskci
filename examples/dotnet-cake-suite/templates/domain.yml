@@ -1,0 +1,30 @@
+job: "${{ parameters.name }}"
+displayName: "${{ parameters.name }}"
+dependsOn: "${{ parameters.dependsOn }}"
+locks: "${{ parameters.locks }}"
+steps:
+  - name: Cake Target (Build)
+    pwsh: |
+      $esc = [char]27
+      Write-Host "$esc[36m==> [Cake --exclusive] Building ${{ parameters.name }} against NuPkg version $(Build.BuildNumber)$esc[0m"
+      Start-Sleep -Milliseconds 700
+      if ("${{ parameters.name }}" -eq "Domain_Orders" -and "${{ parameters.simulateFailure }}" -eq "true") {
+        $flagFile = Join-Path "$(Anvil.Workspace)" ".anvil\orders_failed_once"
+        if (-not (Test-Path $flagFile)) {
+          New-Item -ItemType Directory -Force -Path (Split-Path $flagFile) | Out-Null
+          "failed" | Set-Content $flagFile
+          Write-Host "##vso[task.logissue type=warning]Simulated transient compile failure (will pass on Retry Failed!)"
+          Write-Error "src\Domains\Orders\OrderService.cs(88,14): error CS1002: ; expected [Domain_Orders.csproj]"
+          exit 1
+        }
+        Remove-Item $flagFile -Force -ErrorAction SilentlyContinue
+        Write-Host "$esc[32m==> Retry succeeded for Domain_Orders!$esc[0m"
+      }
+      Write-Host "$esc[32m==> ${{ parameters.name }} built cleanly$esc[0m"
+  - name: Unit Tests
+    condition: "${{ parameters.runTests }}"
+    pwsh: |
+      $esc = [char]27
+      Write-Host "Running unit tests for ${{ parameters.name }}..."
+      Start-Sleep -Milliseconds 350
+      Write-Host "$esc[32mPassed! - Failed: 0, Passed: 24, Skipped: 0$esc[0m"

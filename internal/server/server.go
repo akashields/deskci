@@ -1,0 +1,514 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/akashields/anvil/internal/pipeline"
+	"github.com/akashields/anvil/internal/protocol"
+	"github.com/akashields/anvil/internal/scheduler"
+	"github.com/akashields/anvil/internal/store"
+	"github.com/gorilla/websocket"
+)
+
+var wsUpgrader = websocket.Upgrader{
+	CheckOrigin: func(r *http.Request) bool { return true },
+}
+
+type Server struct {
+	store  *store.Store
+	engine *scheduler.Engine
+	mux    *http.ServeMux
+}
+
+func New(st *store.Store, eng *scheduler.Engine) *Server {
+	s := &Server{
+		store:  st,
+		engine: eng,
+		mux:    http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	return corsMiddleware(s.mux)
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/pipeline", s.handleGetPipeline)
+	s.mux.HandleFunc("POST /api/pipeline/validate", s.handleValidatePipeline)
+
+	s.mux.HandleFunc("GET /api/runs", s.handleListRuns)
+	s.mux.HandleFunc("POST /api/runs", s.handleStartRun)
+	s.mux.HandleFunc("GET /api/runs/{id}", s.handleGetRun)
+	s.mux.HandleFunc("POST /api/runs/{id}/cancel", s.handleCancelRun)
+	s.mux.HandleFunc("POST /api/runs/{id}/retry", s.handleRetryRun)
+	s.mux.HandleFunc("GET /api/runs/{id}/jobs/{jobId}/logs", s.handleGetJobLogs)
+
+	s.mux.HandleFunc("GET /api/runs/{id}/artifacts", s.handleListArtifacts)
+	s.mux.HandleFunc("PUT /api/runs/{id}/artifacts/{name}/{filepath...}", s.handlePutArtifact)
+	s.mux.HandleFunc("GET /api/runs/{id}/artifacts/{name}/{filepath...}", s.handleGetArtifact)
+
+	s.mux.HandleFunc("GET /api/agents", s.handleListAgents)
+	s.mux.HandleFunc("POST /api/agents/{id}/drain", s.handleDrainAgent)
+	s.mux.HandleFunc("GET /api/locks", s.handleListLocks)
+
+	s.mux.HandleFunc("GET /api/events", s.handleSSE)
+	s.mux.HandleFunc("GET /api/agent/ws", s.handleAgentWS)
+
+	// Serve embedded React SPA on all non-/api paths
+	uiFS, err := embeddedUI()
+	if err == nil {
+		fileServer := http.FileServer(http.FS(uiFS))
+		s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				http.NotFound(w, r)
+				return
+			}
+			clean := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.URL.Path)), "/")
+			if clean == "" || clean == "." {
+				clean = "index.html"
+			}
+			if _, err := fs.Stat(uiFS, clean); err != nil {
+				// SPA fallback to index.html
+				data, rerr := fs.ReadFile(uiFS, "index.html")
+				if rerr != nil {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = w.Write(data)
+				return
+			}
+			fileServer.ServeHTTP(w, r)
+		})
+	}
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":       "ok",
+		"pipelineFile": s.engine.DefaultPipelineFile(),
+		"workspaceDir": s.engine.DefaultWorkspaceDir(),
+		"time":         time.Now().UTC(),
+	})
+}
+
+func (s *Server) handleGetPipeline(w http.ResponseWriter, r *http.Request) {
+	file := r.URL.Query().Get("file")
+	if file == "" {
+		file = s.engine.DefaultPipelineFile()
+	}
+	if file == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"loaded": false})
+		return
+	}
+	p, err := pipeline.Load(file, nil)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"loaded":       true,
+		"pipeline":     p,
+		"workspaceDir": s.engine.DefaultWorkspaceDir(),
+	})
+}
+
+func (s *Server) handleValidatePipeline(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		File   string         `json:"file"`
+		Params map[string]any `json:"params"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.File == "" {
+		body.File = s.engine.DefaultPipelineFile()
+	}
+	p, err := pipeline.Load(body.File, body.Params)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"valid": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"valid": true, "pipeline": p})
+}
+
+func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
+	runs, err := s.store.ListRuns(100)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if runs == nil {
+		runs = []store.RunRecord{}
+	}
+	writeJSON(w, http.StatusOK, runs)
+}
+
+func (s *Server) handleStartRun(w http.ResponseWriter, r *http.Request) {
+	var req scheduler.StartRunRequest
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	run, err := s.engine.StartRun(req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, run)
+}
+
+func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, err := s.store.GetRun(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "run not found")
+		return
+	}
+	jobs, err := s.store.GetJobRuns(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var dag pipeline.Pipeline
+	_ = json.Unmarshal([]byte(rec.DagJSON), &dag)
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"run":    rec,
+		"stages": dag.Stages,
+		"locks":  dag.Locks,
+		"jobs":   jobs,
+	})
+}
+
+func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.engine.CancelRun(id); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "cancelling"})
+}
+
+func (s *Server) handleRetryRun(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	run, err := s.engine.RetryFailed(id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (s *Server) handleGetJobLogs(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("id")
+	jobID := r.PathValue("jobId")
+	entries, err := s.store.ReadLogs(runID, jobID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, entries)
+}
+
+func (s *Server) artifactBaseDir(runID, name string) (string, error) {
+	rec, err := s.store.GetRun(runID)
+	if err != nil {
+		return "", err
+	}
+	if rec.ArtifactsDir != "" && (name == "" || name == "default" || name == "nupkg") {
+		return rec.ArtifactsDir, nil
+	}
+	return filepath.Join(s.store.DataDir(), "artifacts", runID, name), nil
+}
+
+func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("id")
+	rec, err := s.store.GetRun(runID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "run not found")
+		return
+	}
+	type item struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+		Size int64  `json:"size"`
+	}
+	var items []item
+
+	// Scan both local run ArtifactsDir and dataDir/artifacts/<runID>
+	roots := []struct{ label, dir string }{
+		{"artifacts", rec.ArtifactsDir},
+		{"store", filepath.Join(s.store.DataDir(), "artifacts", runID)},
+	}
+	seen := map[string]bool{}
+	for _, root := range roots {
+		if root.dir == "" {
+			continue
+		}
+		_ = filepath.WalkDir(root.dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(root.dir, path)
+			rel = filepath.ToSlash(rel)
+			if seen[rel] {
+				return nil
+			}
+			seen[rel] = true
+			info, _ := d.Info()
+			var sz int64
+			if info != nil {
+				sz = info.Size()
+			}
+			items = append(items, item{Name: root.label, Path: rel, Size: sz})
+			return nil
+		})
+	}
+	if items == nil {
+		items = []item{}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+func (s *Server) handlePutArtifact(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("id")
+	name := r.PathValue("name")
+	relPath := filepath.Clean(r.PathValue("filepath"))
+	if strings.HasPrefix(relPath, "..") {
+		writeError(w, http.StatusBadRequest, "invalid artifact path")
+		return
+	}
+	base, err := s.artifactBaseDir(runID, name)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "run not found")
+		return
+	}
+	fullPath := filepath.Join(base, relPath)
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	f, err := os.Create(fullPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer f.Close()
+	n, err := io.Copy(f, r.Body)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"path": relPath, "bytes": n})
+}
+
+func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("id")
+	name := r.PathValue("name")
+	relPath := filepath.Clean(r.PathValue("filepath"))
+	if strings.HasPrefix(relPath, "..") {
+		writeError(w, http.StatusBadRequest, "invalid artifact path")
+		return
+	}
+	base, err := s.artifactBaseDir(runID, name)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "run not found")
+		return
+	}
+	http.ServeFile(w, r, filepath.Join(base, relPath))
+}
+
+func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
+	agents, err := s.store.ListAgents()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if agents == nil {
+		agents = []store.AgentRecord{}
+	}
+	writeJSON(w, http.StatusOK, agents)
+}
+
+func (s *Server) handleDrainAgent(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Drained bool `json:"drained"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ag, err := s.engine.SetAgentDrained(id, body.Drained)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, ag)
+}
+
+func (s *Server) handleListLocks(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.engine.LockSnapshots())
+}
+
+func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	runFilter := r.URL.Query().Get("runId")
+	ch := s.engine.Subscribe(runFilter)
+	defer s.engine.Unsubscribe(ch)
+
+	// Send initial comment to flush headers immediately
+	_, _ = fmt.Fprintf(w, ": connected\n\n")
+	flusher.Flush()
+
+	keepAlive := time.NewTicker(15 * time.Second)
+	defer keepAlive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepAlive.C:
+			_, _ = fmt.Fprintf(w, ": ping\n\n")
+			flusher.Flush()
+		case evt, ok := <-ch:
+			if !ok {
+				return
+			}
+			b, err := json.Marshal(evt)
+			if err != nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", evt.Type, b)
+			flusher.Flush()
+		}
+	}
+}
+
+type wsSender struct {
+	mu   sync.Mutex
+	conn *websocket.Conn
+}
+
+func (w *wsSender) Send(env protocol.Envelope) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_ = w.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	return w.conn.WriteJSON(env)
+}
+
+func (w *wsSender) Close() error {
+	return w.conn.Close()
+}
+
+func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	sender := &wsSender{conn: conn}
+	var agentID string
+	defer func() {
+		if agentID != "" {
+			s.engine.UnregisterAgent(agentID)
+		}
+	}()
+
+	for {
+		var env protocol.Envelope
+		if err := conn.ReadJSON(&env); err != nil {
+			return
+		}
+		switch env.Type {
+		case protocol.MsgRegister:
+			var p protocol.RegisterPayload
+			if err := json.Unmarshal(env.Payload, &p); err == nil {
+				rec := s.engine.RegisterAgent(sender, p)
+				agentID = rec.ID
+				if ack, err := protocol.MakeEnvelope(protocol.MsgRegistered, protocol.RegisteredPayload{
+					ServerID: "anvil-server",
+					Accepted: true,
+				}); err == nil {
+					_ = sender.Send(ack)
+				}
+			}
+		case protocol.MsgHeartbeat:
+			var p protocol.HeartbeatPayload
+			if err := json.Unmarshal(env.Payload, &p); err == nil {
+				s.engine.HandleHeartbeat(p)
+			}
+		case protocol.MsgStepUpdate:
+			var p protocol.StepUpdatePayload
+			if err := json.Unmarshal(env.Payload, &p); err == nil {
+				s.engine.HandleStepUpdate(p)
+			}
+		case protocol.MsgLogBatch:
+			var p protocol.LogBatchPayload
+			if err := json.Unmarshal(env.Payload, &p); err == nil {
+				s.engine.HandleLogBatch(p)
+			}
+		case protocol.MsgIssue:
+			var p protocol.IssuePayload
+			if err := json.Unmarshal(env.Payload, &p); err == nil {
+				s.engine.HandleIssue(p)
+			}
+		case protocol.MsgSetVar:
+			var p protocol.SetVarPayload
+			if err := json.Unmarshal(env.Payload, &p); err == nil {
+				s.engine.HandleSetVar(p)
+			}
+		case protocol.MsgJobComplete:
+			var p protocol.JobCompletePayload
+			if err := json.Unmarshal(env.Payload, &p); err == nil {
+				s.engine.HandleJobComplete(p)
+			}
+		}
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}

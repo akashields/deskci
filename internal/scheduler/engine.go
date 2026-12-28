@@ -1,0 +1,1155 @@
+package scheduler
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/akashields/anvil/internal/pipeline"
+	"github.com/akashields/anvil/internal/protocol"
+	"github.com/akashields/anvil/internal/store"
+	"github.com/akashields/anvil/internal/version"
+	"github.com/google/uuid"
+)
+
+// AgentSender abstracts sending messages over an agent's connection (WebSocket or in-memory test mock).
+type AgentSender interface {
+	Send(env protocol.Envelope) error
+	Close() error
+}
+
+type StartRunRequest struct {
+	PipelineFile string         `json:"pipelineFile"`
+	WorkspaceDir string         `json:"workspaceDir"`
+	Params       map[string]any `json:"params"`
+	Targets      []string       `json:"targets"`
+	From         []string       `json:"from"`
+	FailFast     bool           `json:"failFast"`
+}
+
+type LockSnapshot struct {
+	Name     string   `json:"name"`
+	Capacity int      `json:"capacity"`
+	InUse    int      `json:"inUse"`
+	Holders  []string `json:"holders"`
+}
+
+type connectedAgent struct {
+	record      store.AgentRecord
+	sender      AgentSender
+	activeSlots map[int]string // slotIndex -> "runID:jobID"
+}
+
+type activeRun struct {
+	record      *store.RunRecord
+	pipeline    *pipeline.Pipeline
+	jobs        map[string]*store.JobRunRecord
+	included    map[string]bool // jobs included by --target / --from
+	cancelReq   bool
+	failFastHit bool
+}
+
+type Engine struct {
+	mu           sync.Mutex
+	store        *store.Store
+	serverURL    string
+	defaultFile  string
+	defaultWS    string
+	runs         map[string]*activeRun
+	agents       map[string]*connectedAgent
+	lockCaps     map[string]int
+	lockHolders  map[string]map[string]bool // lockName -> set of "runID:jobID"
+	subsMu       sync.RWMutex
+	subscribers  map[chan protocol.UIEvent]string // chan -> optional runID filter
+}
+
+func NewEngine(st *store.Store, serverURL, defaultFile, defaultWS string) *Engine {
+	_ = st.MarkAllAgentsOffline()
+	return &Engine{
+		store:       st,
+		serverURL:   strings.TrimRight(serverURL, "/"),
+		defaultFile: defaultFile,
+		defaultWS:   defaultWS,
+		runs:        make(map[string]*activeRun),
+		agents:      make(map[string]*connectedAgent),
+		lockCaps:    make(map[string]int),
+		lockHolders: make(map[string]map[string]bool),
+		subscribers: make(map[chan protocol.UIEvent]string),
+	}
+}
+
+func (e *Engine) SetServerURL(u string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.serverURL = strings.TrimRight(u, "/")
+}
+
+func (e *Engine) DefaultPipelineFile() string {
+	return e.defaultFile
+}
+
+func (e *Engine) DefaultWorkspaceDir() string {
+	return e.defaultWS
+}
+
+// Subscribe registers a listener channel for real-time UI/CLI events.
+func (e *Engine) Subscribe(runIDFilter string) chan protocol.UIEvent {
+	ch := make(chan protocol.UIEvent, 256)
+	e.subsMu.Lock()
+	e.subscribers[ch] = runIDFilter
+	e.subsMu.Unlock()
+	return ch
+}
+
+func (e *Engine) Unsubscribe(ch chan protocol.UIEvent) {
+	e.subsMu.Lock()
+	delete(e.subscribers, ch)
+	e.subsMu.Unlock()
+	close(ch)
+}
+
+func (e *Engine) broadcast(evt protocol.UIEvent) {
+	evt.Timestamp = time.Now().UTC()
+	e.subsMu.RLock()
+	defer e.subsMu.RUnlock()
+	for ch, filter := range e.subscribers {
+		if filter != "" && evt.RunID != "" && evt.RunID != filter {
+			continue
+		}
+		select {
+		case ch <- evt:
+		default:
+			// Drop if slow consumer so scheduler never blocks
+		}
+	}
+}
+
+// StartRun loads the pipeline YAML, allocates a build number, persists state, and begins dispatching.
+func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
+	pFile := req.PipelineFile
+	if pFile == "" {
+		pFile = e.defaultFile
+	}
+	if pFile == "" {
+		return nil, fmt.Errorf("no pipeline file specified")
+	}
+	absFile, err := filepath.Abs(pFile)
+	if err != nil {
+		return nil, err
+	}
+
+	wsDir := req.WorkspaceDir
+	if wsDir == "" {
+		wsDir = e.defaultWS
+	}
+	if wsDir == "" {
+		wsDir = filepath.Dir(absFile)
+	}
+	wsDir, _ = filepath.Abs(wsDir)
+
+	p, err := pipeline.Load(absFile, req.Params)
+	if err != nil {
+		return nil, err
+	}
+
+	// Determine target / from inclusion set
+	included := make(map[string]bool, len(p.Jobs))
+	if len(req.Targets) == 0 && len(req.From) == 0 {
+		for id := range p.Jobs {
+			included[id] = true
+		}
+	} else {
+		var ancSet, descSet map[string]bool
+		if len(req.Targets) > 0 {
+			ancSet, err = p.Ancestors(req.Targets)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if len(req.From) > 0 {
+			descSet, err = p.Descendants(req.From)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for id := range p.Jobs {
+			if ancSet != nil && descSet != nil {
+				if ancSet[id] && descSet[id] {
+					included[id] = true
+				}
+			} else if ancSet != nil && ancSet[id] {
+				included[id] = true
+			} else if descSet != nil && descSet[id] {
+				included[id] = true
+			}
+		}
+	}
+
+	// Allocate build ID and formatted build number
+	buildID, err := e.store.NextBuildID()
+	if err != nil {
+		return nil, err
+	}
+	buildNumber, rev, err := version.Format(p.BuildNumberFormat, p.Variables, time.Now(), e.store.NextRevision)
+	if err != nil {
+		return nil, err
+	}
+
+	runID := uuid.NewString()[:8]
+	now := time.Now().UTC()
+
+	artifactsDir := p.ArtifactsDir
+	if !filepath.IsAbs(artifactsDir) {
+		artifactsDir = filepath.Join(wsDir, artifactsDir)
+	}
+
+	// Build runtime variables map
+	vars := make(map[string]string, len(p.Variables)+8)
+	for k, v := range p.Variables {
+		vars[k] = v
+	}
+	for k, v := range p.ResolvedParams {
+		vars["parameters."+k] = fmt.Sprint(v)
+	}
+	vars["Build.BuildNumber"] = buildNumber
+	vars["Build.BuildId"] = strconv.FormatInt(buildID, 10)
+	vars["Build.Rev"] = strconv.Itoa(rev)
+	vars["Build.SourcesDirectory"] = wsDir
+	vars["Anvil.Workspace"] = wsDir
+	vars["Anvil.ArtifactsDir"] = artifactsDir
+	vars["System.ArtifactsDirectory"] = artifactsDir
+
+	dagBytes, _ := json.Marshal(p)
+
+	runRec := &store.RunRecord{
+		ID:           runID,
+		BuildID:      buildID,
+		BuildNumber:  buildNumber,
+		PipelineName: p.Name,
+		PipelineFile: absFile,
+		WorkspaceDir: wsDir,
+		ArtifactsDir: artifactsDir,
+		Status:       "running",
+		FailFast:     req.FailFast,
+		Params:       p.ResolvedParams,
+		Variables:    vars,
+		Targets:      req.Targets,
+		From:         req.From,
+		DagJSON:      string(dagBytes),
+		CreatedAt:    now,
+		StartedAt:    &now,
+	}
+
+	jobRecords := make([]store.JobRunRecord, 0, len(p.Order))
+	jobMap := make(map[string]*store.JobRunRecord, len(p.Order))
+
+	for _, jid := range p.Order {
+		spec := p.Jobs[jid]
+		status := "pending"
+		if !included[jid] || !pipeline.EvalCondition(spec.Condition, vars) {
+			status = "skipped"
+		}
+		steps := make([]store.StepRunRecord, len(spec.Steps))
+		for i, st := range spec.Steps {
+			stStatus := "pending"
+			if status == "skipped" {
+				stStatus = "skipped"
+			}
+			steps[i] = store.StepRunRecord{
+				RunID:     runID,
+				JobID:     jid,
+				StepIndex: i,
+				Name:      st.Name,
+				Kind:      st.Kind(),
+				Status:    stStatus,
+			}
+		}
+		jr := store.JobRunRecord{
+			RunID:       runID,
+			JobID:       jid,
+			StageID:     spec.StageID,
+			DisplayName: spec.DisplayName,
+			Status:      status,
+			Attempt:     1,
+			DependsOn:   spec.DependsOn,
+			Locks:       spec.Locks,
+			Demands:     spec.Demands,
+			Outputs:     map[string]string{},
+			Issues:      []store.Issue{},
+			Steps:       steps,
+		}
+		jobRecords = append(jobRecords, jr)
+	}
+
+	if err := e.store.CreateRun(runRec, jobRecords); err != nil {
+		return nil, err
+	}
+
+	for i := range jobRecords {
+		jr := jobRecords[i]
+		jobMap[jr.JobID] = &jr
+	}
+
+	ar := &activeRun{
+		record:   runRec,
+		pipeline: p,
+		jobs:     jobMap,
+		included: included,
+	}
+
+	e.mu.Lock()
+	for lk, capVal := range p.Locks {
+		if existing, ok := e.lockCaps[lk]; !ok || capVal > existing {
+			e.lockCaps[lk] = capVal
+		}
+	}
+	e.runs[runID] = ar
+	e.evaluateRunLocked(ar)
+	e.dispatchLocked()
+	runCopy := *ar.record
+	runCopy.JobCounts = computeCounts(ar.jobs)
+	e.mu.Unlock()
+
+	e.broadcast(protocol.UIEvent{Type: "run_created", RunID: runID, Data: runCopy})
+	return &runCopy, nil
+}
+
+// RetryFailed resets failed/cancelled jobs and their downstream skipped dependents,
+// preserving all already-succeeded jobs in the run.
+func (e *Engine) RetryFailed(runID string) (*store.RunRecord, error) {
+	e.mu.Lock()
+	ar, err := e.ensureActiveRunLocked(runID)
+	if err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+
+	var failedRoots []string
+	for jid, jr := range ar.jobs {
+		if jr.Status == "failed" || jr.Status == "cancelled" {
+			failedRoots = append(failedRoots, jid)
+		}
+	}
+	if len(failedRoots) == 0 {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("run %s has no failed or cancelled jobs to retry", runID)
+	}
+
+	desc, err := ar.pipeline.Descendants(failedRoots)
+	if err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+
+	ar.cancelReq = false
+	ar.failFastHit = false
+	ar.record.Status = "running"
+	ar.record.FinishedAt = nil
+	_ = e.store.ClearRunFinished(runID)
+	_ = e.store.UpdateRunStatus(runID, "running", nil, nil)
+
+	var resetJobs []store.JobRunRecord
+	for jid := range desc {
+		jr := ar.jobs[jid]
+		if !ar.included[jid] {
+			continue
+		}
+		if jr.Status == "succeeded" {
+			continue
+		}
+		jr.Status = "pending"
+		jr.Attempt++
+		jr.AgentID = ""
+		jr.AgentName = ""
+		jr.SlotIndex = 0
+		jr.ExitCode = 0
+		jr.ErrorMsg = ""
+		jr.Issues = []store.Issue{}
+		jr.QueuedAt = nil
+		jr.StartedAt = nil
+		jr.FinishedAt = nil
+		_ = e.store.ClearJobLog(runID, jid)
+		for i := range jr.Steps {
+			jr.Steps[i].Status = "pending"
+			jr.Steps[i].ExitCode = 0
+			jr.Steps[i].StartedAt = nil
+			jr.Steps[i].FinishedAt = nil
+			_ = e.store.UpdateStepRun(&jr.Steps[i])
+		}
+		_ = e.store.UpdateJobRun(jr)
+		resetJobs = append(resetJobs, *jr)
+	}
+
+	e.evaluateRunLocked(ar)
+	e.dispatchLocked()
+	runCopy := *ar.record
+	runCopy.JobCounts = computeCounts(ar.jobs)
+	e.mu.Unlock()
+
+	for _, jr := range resetJobs {
+		e.broadcast(protocol.UIEvent{Type: "job_updated", RunID: runID, JobID: jr.JobID, Data: jr})
+	}
+	e.broadcast(protocol.UIEvent{Type: "run_updated", RunID: runID, Data: runCopy})
+	return &runCopy, nil
+}
+
+// CancelRun cancels all pending/queued jobs and sends cancel requests to running agents.
+func (e *Engine) CancelRun(runID string) error {
+	e.mu.Lock()
+	ar, ok := e.runs[runID]
+	if !ok {
+		e.mu.Unlock()
+		return fmt.Errorf("run %s is not active", runID)
+	}
+	ar.cancelReq = true
+	now := time.Now().UTC()
+
+	var cancelledEvents []store.JobRunRecord
+	type cancelTarget struct {
+		sender AgentSender
+		jobID  string
+	}
+	var toNotify []cancelTarget
+
+	for _, jr := range ar.jobs {
+		switch jr.Status {
+		case "pending", "queued":
+			jr.Status = "cancelled"
+			jr.FinishedAt = &now
+			_ = e.store.UpdateJobRun(jr)
+			cancelledEvents = append(cancelledEvents, *jr)
+		case "leased", "running":
+			if ag, ok := e.agents[jr.AgentID]; ok {
+				toNotify = append(toNotify, cancelTarget{sender: ag.sender, jobID: jr.JobID})
+			}
+		}
+	}
+
+	e.checkRunCompletionLocked(ar)
+	runCopy := *ar.record
+	runCopy.JobCounts = computeCounts(ar.jobs)
+	e.mu.Unlock()
+
+	for _, t := range toNotify {
+		if env, err := protocol.MakeEnvelope(protocol.MsgCancelJob, protocol.CancelJobPayload{
+			RunID: runID,
+			JobID: t.jobID,
+		}); err == nil {
+			_ = t.sender.Send(env)
+		}
+	}
+	for _, jr := range cancelledEvents {
+		e.broadcast(protocol.UIEvent{Type: "job_updated", RunID: runID, JobID: jr.JobID, Data: jr})
+	}
+	e.broadcast(protocol.UIEvent{Type: "run_updated", RunID: runID, Data: runCopy})
+	return nil
+}
+
+// RegisterAgent connects an agent and immediately triggers job dispatch.
+func (e *Engine) RegisterAgent(sender AgentSender, info protocol.RegisterPayload) store.AgentRecord {
+	now := time.Now().UTC()
+	if info.Slots <= 0 {
+		info.Slots = 1
+	}
+	if info.AgentID == "" {
+		info.AgentID = uuid.NewString()[:8]
+	}
+	if info.Name == "" {
+		info.Name = fmt.Sprintf("%s-%s", info.Hostname, info.AgentID[:4])
+	}
+	rec := store.AgentRecord{
+		ID:           info.AgentID,
+		Name:         info.Name,
+		Hostname:     info.Hostname,
+		OS:           strings.ToLower(info.OS),
+		Arch:         strings.ToLower(info.Arch),
+		CPUCount:     info.CPUCount,
+		Slots:        info.Slots,
+		BusySlots:    0,
+		Tags:         info.Tags,
+		Capabilities: info.Capabilities,
+		Status:       "online",
+		Drained:      false,
+		ConnectedAt:  now,
+		LastSeenAt:   now,
+	}
+
+	e.mu.Lock()
+	e.agents[rec.ID] = &connectedAgent{
+		record:      rec,
+		sender:      sender,
+		activeSlots: make(map[int]string),
+	}
+	_ = e.store.UpsertAgent(&rec)
+	e.dispatchLocked()
+	recCopy := e.agents[rec.ID].record
+	e.mu.Unlock()
+
+	e.broadcast(protocol.UIEvent{Type: "agent_updated", Data: recCopy})
+	return recCopy
+}
+
+// UnregisterAgent marks an agent offline, releases locks, and fails any in-flight jobs on it.
+func (e *Engine) UnregisterAgent(agentID string) {
+	e.mu.Lock()
+	ag, ok := e.agents[agentID]
+	if !ok {
+		e.mu.Unlock()
+		return
+	}
+	now := time.Now().UTC()
+	ag.record.Status = "offline"
+	ag.record.BusySlots = 0
+	ag.record.LastSeenAt = now
+	_ = e.store.UpsertAgent(&ag.record)
+	recCopy := ag.record
+
+	// Fail any jobs currently assigned to this agent
+	var failedKeys []string
+	for _, key := range ag.activeSlots {
+		failedKeys = append(failedKeys, key)
+	}
+	delete(e.agents, agentID)
+
+	for _, key := range failedKeys {
+		parts := strings.SplitN(key, ":", 2)
+		if len(parts) == 2 {
+			e.handleJobCompleteLocked(protocol.JobCompletePayload{
+				RunID:    parts[0],
+				JobID:    parts[1],
+				Status:   "failed",
+				ExitCode: -1,
+				ErrorMsg: "agent disconnected during execution",
+			})
+		}
+	}
+	e.dispatchLocked()
+	e.mu.Unlock()
+
+	e.broadcast(protocol.UIEvent{Type: "agent_updated", Data: recCopy})
+}
+
+func (e *Engine) HandleHeartbeat(hb protocol.HeartbeatPayload) {
+	e.mu.Lock()
+	if ag, ok := e.agents[hb.AgentID]; ok {
+		ag.record.LastSeenAt = time.Now().UTC()
+		_ = e.store.UpsertAgent(&ag.record)
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) SetAgentDrained(agentID string, drained bool) (*store.AgentRecord, error) {
+	e.mu.Lock()
+	ag, ok := e.agents[agentID]
+	if !ok {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("agent %s not online", agentID)
+	}
+	ag.record.Drained = drained
+	_ = e.store.UpsertAgent(&ag.record)
+	recCopy := ag.record
+	sender := ag.sender
+	if !drained {
+		e.dispatchLocked()
+	}
+	e.mu.Unlock()
+
+	if env, err := protocol.MakeEnvelope(protocol.MsgDrain, protocol.DrainPayload{Drained: drained}); err == nil {
+		_ = sender.Send(env)
+	}
+	e.broadcast(protocol.UIEvent{Type: "agent_updated", Data: recCopy})
+	return &recCopy, nil
+}
+
+func (e *Engine) HandleStepUpdate(p protocol.StepUpdatePayload) {
+	e.mu.Lock()
+	ar, ok := e.runs[p.RunID]
+	if !ok {
+		e.mu.Unlock()
+		return
+	}
+	jr, ok := ar.jobs[p.JobID]
+	if !ok || p.StepIndex < 0 || p.StepIndex >= len(jr.Steps) {
+		e.mu.Unlock()
+		return
+	}
+	ts := p.Timestamp
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	if jr.Status == "leased" {
+		jr.Status = "running"
+		if jr.StartedAt == nil {
+			jr.StartedAt = &ts
+		}
+		_ = e.store.UpdateJobRun(jr)
+	}
+	st := &jr.Steps[p.StepIndex]
+	st.Status = p.Status
+	st.ExitCode = p.ExitCode
+	if p.Status == "running" && st.StartedAt == nil {
+		st.StartedAt = &ts
+	}
+	if p.Status == "succeeded" || p.Status == "failed" || p.Status == "skipped" || p.Status == "cancelled" {
+		st.FinishedAt = &ts
+	}
+	_ = e.store.UpdateStepRun(st)
+	stCopy := *st
+	jrCopy := *jr
+	e.mu.Unlock()
+
+	e.broadcast(protocol.UIEvent{Type: "step_updated", RunID: p.RunID, JobID: p.JobID, Data: stCopy})
+	e.broadcast(protocol.UIEvent{Type: "job_updated", RunID: p.RunID, JobID: p.JobID, Data: jrCopy})
+}
+
+func (e *Engine) HandleLogBatch(b protocol.LogBatchPayload) {
+	for _, entry := range b.Entries {
+		_ = e.store.AppendLog(b.RunID, b.JobID, entry)
+	}
+	e.broadcast(protocol.UIEvent{
+		Type:  "log_batch",
+		RunID: b.RunID,
+		JobID: b.JobID,
+		Data:  b.Entries,
+	})
+}
+
+func (e *Engine) HandleIssue(p protocol.IssuePayload) {
+	e.mu.Lock()
+	ar, ok := e.runs[p.RunID]
+	if !ok {
+		e.mu.Unlock()
+		return
+	}
+	jr, ok := ar.jobs[p.JobID]
+	if !ok {
+		e.mu.Unlock()
+		return
+	}
+	jr.Issues = append(jr.Issues, p.Issue)
+	_ = e.store.UpdateJobRun(jr)
+	jrCopy := *jr
+	e.mu.Unlock()
+
+	e.broadcast(protocol.UIEvent{Type: "job_updated", RunID: p.RunID, JobID: p.JobID, Data: jrCopy})
+}
+
+func (e *Engine) HandleSetVar(p protocol.SetVarPayload) {
+	e.mu.Lock()
+	ar, ok := e.runs[p.RunID]
+	if ok {
+		if jr, ok := ar.jobs[p.JobID]; ok && p.IsOutput {
+			if jr.Outputs == nil {
+				jr.Outputs = map[string]string{}
+			}
+			jr.Outputs[p.Name] = p.Value
+			_ = e.store.UpdateJobRun(jr)
+		}
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) HandleJobComplete(p protocol.JobCompletePayload) {
+	e.mu.Lock()
+	events := e.handleJobCompleteLocked(p)
+	e.dispatchLocked()
+	e.mu.Unlock()
+
+	for _, evt := range events {
+		e.broadcast(evt)
+	}
+}
+
+func (e *Engine) handleJobCompleteLocked(p protocol.JobCompletePayload) []protocol.UIEvent {
+	var events []protocol.UIEvent
+	ar, ok := e.runs[p.RunID]
+	if !ok {
+		return events
+	}
+	jr, ok := ar.jobs[p.JobID]
+	if !ok {
+		return events
+	}
+
+	now := time.Now().UTC()
+	jr.Status = p.Status
+	jr.ExitCode = p.ExitCode
+	jr.ErrorMsg = p.ErrorMsg
+	jr.FinishedAt = &now
+	if jr.StartedAt == nil {
+		jr.StartedAt = &now
+	}
+	for k, v := range p.Outputs {
+		if jr.Outputs == nil {
+			jr.Outputs = map[string]string{}
+		}
+		jr.Outputs[k] = v
+	}
+	_ = e.store.UpdateJobRun(jr)
+	events = append(events, protocol.UIEvent{Type: "job_updated", RunID: p.RunID, JobID: p.JobID, Data: *jr})
+
+	// Free agent slot
+	if ag, ok := e.agents[jr.AgentID]; ok {
+		delete(ag.activeSlots, jr.SlotIndex)
+		ag.record.BusySlots = len(ag.activeSlots)
+		ag.record.LastSeenAt = now
+		_ = e.store.UpsertAgent(&ag.record)
+		events = append(events, protocol.UIEvent{Type: "agent_updated", Data: ag.record})
+	}
+
+	// Release any resource locks held by this job
+	e.releaseLocksLocked(p.RunID, p.JobID)
+	events = append(events, protocol.UIEvent{Type: "locks_updated", Data: e.lockSnapshotsLocked()})
+
+	// Fail-fast check
+	if p.Status == "failed" && ar.record.FailFast && !ar.failFastHit {
+		ar.failFastHit = true
+		for _, other := range ar.jobs {
+			if other.Status == "pending" || other.Status == "queued" {
+				other.Status = "cancelled"
+				other.FinishedAt = &now
+				_ = e.store.UpdateJobRun(other)
+				events = append(events, protocol.UIEvent{Type: "job_updated", RunID: p.RunID, JobID: other.JobID, Data: *other})
+			}
+		}
+	}
+
+	// Re-evaluate downstream jobs (queue ready jobs, skip dependents of failed jobs)
+	changedJobs := e.evaluateRunLocked(ar)
+	for _, cj := range changedJobs {
+		events = append(events, protocol.UIEvent{Type: "job_updated", RunID: p.RunID, JobID: cj.JobID, Data: cj})
+	}
+
+	e.checkRunCompletionLocked(ar)
+	runCopy := *ar.record
+	runCopy.JobCounts = computeCounts(ar.jobs)
+	events = append(events, protocol.UIEvent{Type: "run_updated", RunID: p.RunID, Data: runCopy})
+	return events
+}
+
+// evaluateRunLocked transitions pending jobs to queued (when all deps succeeded)
+// or skipped (when any dependency failed/cancelled/skipped due to failure).
+func (e *Engine) evaluateRunLocked(ar *activeRun) []store.JobRunRecord {
+	var changed []store.JobRunRecord
+	now := time.Now().UTC()
+
+	for _, jid := range ar.pipeline.Order {
+		jr := ar.jobs[jid]
+		if jr.Status != "pending" {
+			continue
+		}
+		allSatisfied := true
+		depBlocked := false
+
+		for _, depID := range jr.DependsOn {
+			// If depID was excluded by --from filter, treat as satisfied
+			if !ar.included[depID] {
+				continue
+			}
+			dep := ar.jobs[depID]
+			switch dep.Status {
+			case "succeeded":
+				continue
+			case "failed", "cancelled", "skipped":
+				depBlocked = true
+			default:
+				allSatisfied = false
+			}
+		}
+
+		if depBlocked {
+			jr.Status = "skipped"
+			jr.FinishedAt = &now
+			for i := range jr.Steps {
+				jr.Steps[i].Status = "skipped"
+				_ = e.store.UpdateStepRun(&jr.Steps[i])
+			}
+			_ = e.store.UpdateJobRun(jr)
+			changed = append(changed, *jr)
+		} else if allSatisfied {
+			jr.Status = "queued"
+			jr.QueuedAt = &now
+			_ = e.store.UpdateJobRun(jr)
+			changed = append(changed, *jr)
+		}
+	}
+	return changed
+}
+
+func (e *Engine) checkRunCompletionLocked(ar *activeRun) {
+	counts := computeCounts(ar.jobs)
+	if counts.Pending > 0 || counts.Queued > 0 || counts.Running > 0 {
+		return
+	}
+	now := time.Now().UTC()
+	status := "succeeded"
+	if ar.cancelReq || counts.Cancelled > 0 {
+		status = "cancelled"
+	} else if counts.Failed > 0 {
+		status = "failed"
+	}
+	ar.record.Status = status
+	ar.record.FinishedAt = &now
+	_ = e.store.UpdateRunStatus(ar.record.ID, status, nil, &now)
+}
+
+// dispatchLocked matches queued jobs to idle capable agent slots while enforcing locks.
+func (e *Engine) dispatchLocked() {
+	// Collect active run IDs in stable order
+	runIDs := make([]string, 0, len(e.runs))
+	for id, ar := range e.runs {
+		if ar.record.Status == "running" {
+			runIDs = append(runIDs, id)
+		}
+	}
+	sort.Strings(runIDs)
+
+	for _, runID := range runIDs {
+		ar := e.runs[runID]
+		for _, jid := range ar.pipeline.Order {
+			jr := ar.jobs[jid]
+			if jr.Status != "queued" {
+				continue
+			}
+			spec := ar.pipeline.Jobs[jid]
+
+			// Find a matching online, non-drained agent with a free slot
+			ag, slotIdx := e.findAvailableAgentLocked(spec.Demands)
+			if ag == nil {
+				continue
+			}
+			// Try atomic lock acquisition
+			if !e.tryAcquireLocksLocked(runID, jid, spec.Locks) {
+				continue
+			}
+
+			// Lease job to agent!
+			now := time.Now().UTC()
+			jr.Status = "leased"
+			jr.AgentID = ag.record.ID
+			jr.AgentName = ag.record.Name
+			jr.SlotIndex = slotIdx
+			jr.StartedAt = &now
+			_ = e.store.UpdateJobRun(jr)
+
+			ag.activeSlots[slotIdx] = runID + ":" + jid
+			ag.record.BusySlots = len(ag.activeSlots)
+			ag.record.LastSeenAt = now
+			_ = e.store.UpsertAgent(&ag.record)
+
+			// Build full variables map for this job (run vars + stage vars + job vars + upstream job outputs)
+			jobVars := e.buildJobVariablesLocked(ar, spec)
+
+			assignment := protocol.JobAssignment{
+				RunID:            runID,
+				BuildID:          ar.record.BuildID,
+				BuildNumber:      ar.record.BuildNumber,
+				JobID:            jid,
+				StageID:          spec.StageID,
+				SlotIndex:        slotIdx,
+				Attempt:          jr.Attempt,
+				WorkspaceDir:     ar.record.WorkspaceDir,
+				WorkingDirectory: spec.WorkingDirectory,
+				ArtifactsDir:     ar.record.ArtifactsDir,
+				ServerURL:        e.serverURL,
+				Variables:        jobVars,
+				TimeoutMinutes:   spec.TimeoutMinutes,
+				Steps:            spec.Steps,
+			}
+
+			env, err := protocol.MakeEnvelope(protocol.MsgAssignJob, assignment)
+			if err != nil || ag.sender.Send(env) != nil {
+				// Revert lease if sending failed
+				delete(ag.activeSlots, slotIdx)
+				ag.record.BusySlots = len(ag.activeSlots)
+				e.releaseLocksLocked(runID, jid)
+				jr.Status = "queued"
+				jr.AgentID = ""
+				jr.AgentName = ""
+				jr.StartedAt = nil
+				_ = e.store.UpdateJobRun(jr)
+				continue
+			}
+
+			jrCopy := *jr
+			agCopy := ag.record
+			locksSnap := e.lockSnapshotsLocked()
+			go func() {
+				e.broadcast(protocol.UIEvent{Type: "job_updated", RunID: runID, JobID: jid, Data: jrCopy})
+				e.broadcast(protocol.UIEvent{Type: "agent_updated", Data: agCopy})
+				e.broadcast(protocol.UIEvent{Type: "locks_updated", Data: locksSnap})
+			}()
+		}
+	}
+}
+
+func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[string]string {
+	vars := make(map[string]string, len(ar.record.Variables)+16)
+	for k, v := range ar.record.Variables {
+		vars[k] = v
+	}
+	// Stage variables
+	for _, st := range ar.pipeline.Stages {
+		if st.ID == spec.StageID {
+			for k, v := range st.Variables {
+				vars[k] = v
+			}
+			break
+		}
+	}
+	// Job variables
+	for k, v := range spec.Variables {
+		vars[k] = v
+	}
+	vars["Anvil.JobId"] = spec.ID
+	vars["Anvil.StageId"] = spec.StageID
+	// Upstream job output variables (accessible as $(UpstreamJob.VarName))
+	for _, depID := range spec.DependsOn {
+		if dep, ok := ar.jobs[depID]; ok {
+			for k, v := range dep.Outputs {
+				vars[depID+"."+k] = v
+				vars["dependencies."+depID+".outputs."+k] = v
+			}
+		}
+	}
+	return vars
+}
+
+func (e *Engine) findAvailableAgentLocked(demands []string) (*connectedAgent, int) {
+	// Pick the least-loaded matching agent for balanced distribution
+	var best *connectedAgent
+	bestSlot := -1
+	bestLoad := 1 << 30
+
+	agentIDs := make([]string, 0, len(e.agents))
+	for id := range e.agents {
+		agentIDs = append(agentIDs, id)
+	}
+	sort.Strings(agentIDs)
+
+	for _, id := range agentIDs {
+		ag := e.agents[id]
+		if ag.record.Status != "online" || ag.record.Drained {
+			continue
+		}
+		if len(ag.activeSlots) >= ag.record.Slots {
+			continue
+		}
+		if !matchesDemands(ag.record, demands) {
+			continue
+		}
+		if len(ag.activeSlots) < bestLoad {
+			for s := 0; s < ag.record.Slots; s++ {
+				if _, busy := ag.activeSlots[s]; !busy {
+					best = ag
+					bestSlot = s
+					bestLoad = len(ag.activeSlots)
+					break
+				}
+			}
+		}
+	}
+	return best, bestSlot
+}
+
+func matchesDemands(ag store.AgentRecord, demands []string) bool {
+	if len(demands) == 0 {
+		return true
+	}
+	tagSet := make(map[string]bool, len(ag.Tags))
+	for _, t := range ag.Tags {
+		tagSet[strings.ToLower(strings.TrimSpace(t))] = true
+	}
+	capMap := make(map[string]string, len(ag.Capabilities)+4)
+	for k, v := range ag.Capabilities {
+		capMap[strings.ToLower(k)] = strings.ToLower(v)
+	}
+	capMap["os"] = strings.ToLower(ag.OS)
+	capMap["arch"] = strings.ToLower(ag.Arch)
+	capMap["hostname"] = strings.ToLower(ag.Hostname)
+
+	for _, raw := range demands {
+		d := strings.TrimSpace(raw)
+		if d == "" {
+			continue
+		}
+		if strings.Contains(d, "=") {
+			parts := strings.SplitN(d, "=", 2)
+			k := strings.ToLower(strings.TrimSpace(parts[0]))
+			v := strings.ToLower(strings.TrimSpace(parts[1]))
+			if k == "tag" {
+				if !tagSet[v] {
+					return false
+				}
+				continue
+			}
+			if capMap[k] != v {
+				return false
+			}
+		} else {
+			ld := strings.ToLower(d)
+			if !tagSet[ld] && capMap[ld] == "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (e *Engine) tryAcquireLocksLocked(runID, jobID string, locks []string) bool {
+	if len(locks) == 0 {
+		return true
+	}
+	holderKey := runID + ":" + jobID
+	// First check all locks have capacity
+	for _, lk := range locks {
+		capVal := e.lockCaps[lk]
+		if capVal <= 0 {
+			capVal = 1
+			e.lockCaps[lk] = 1
+		}
+		holders := e.lockHolders[lk]
+		if len(holders) >= capVal && !holders[holderKey] {
+			return false
+		}
+	}
+	// Acquire all atomically
+	for _, lk := range locks {
+		if e.lockHolders[lk] == nil {
+			e.lockHolders[lk] = make(map[string]bool)
+		}
+		e.lockHolders[lk][holderKey] = true
+	}
+	return true
+}
+
+func (e *Engine) releaseLocksLocked(runID, jobID string) {
+	holderKey := runID + ":" + jobID
+	for lk, holders := range e.lockHolders {
+		delete(holders, holderKey)
+		if len(holders) == 0 {
+			delete(e.lockHolders, lk)
+		}
+	}
+}
+
+func (e *Engine) LockSnapshots() []LockSnapshot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lockSnapshotsLocked()
+}
+
+func (e *Engine) lockSnapshotsLocked() []LockSnapshot {
+	names := make([]string, 0, len(e.lockCaps))
+	for name := range e.lockCaps {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]LockSnapshot, 0, len(names))
+	for _, name := range names {
+		holders := make([]string, 0, len(e.lockHolders[name]))
+		for h := range e.lockHolders[name] {
+			holders = append(holders, h)
+		}
+		sort.Strings(holders)
+		out = append(out, LockSnapshot{
+			Name:     name,
+			Capacity: e.lockCaps[name],
+			InUse:    len(holders),
+			Holders:  holders,
+		})
+	}
+	return out
+}
+
+func (e *Engine) ensureActiveRunLocked(runID string) (*activeRun, error) {
+	if ar, ok := e.runs[runID]; ok {
+		return ar, nil
+	}
+	// Rehydrate completed run from SQLite so "Retry Failed" works even after server restart!
+	rec, err := e.store.GetRun(runID)
+	if err != nil {
+		return nil, fmt.Errorf("load run %s: %w", runID, err)
+	}
+	var p pipeline.Pipeline
+	if err := json.Unmarshal([]byte(rec.DagJSON), &p); err != nil {
+		return nil, fmt.Errorf("decode run DAG: %w", err)
+	}
+	jrs, err := e.store.GetJobRuns(runID)
+	if err != nil {
+		return nil, err
+	}
+	jobMap := make(map[string]*store.JobRunRecord, len(jrs))
+	included := make(map[string]bool, len(jrs))
+	for i := range jrs {
+		jr := jrs[i]
+		jobMap[jr.JobID] = &jr
+		// If targets/from were empty, all jobs were included
+		if len(rec.Targets) == 0 && len(rec.From) == 0 {
+			included[jr.JobID] = true
+		} else if jr.Status != "skipped" {
+			included[jr.JobID] = true
+		}
+	}
+	if len(rec.Targets) > 0 {
+		if anc, err := p.Ancestors(rec.Targets); err == nil {
+			included = anc
+		}
+	}
+	if len(rec.From) > 0 {
+		if desc, err := p.Descendants(rec.From); err == nil {
+			if len(rec.Targets) > 0 {
+				for id := range included {
+					if !desc[id] {
+						delete(included, id)
+					}
+				}
+			} else {
+				included = desc
+			}
+		}
+	}
+
+	ar := &activeRun{
+		record:   rec,
+		pipeline: &p,
+		jobs:     jobMap,
+		included: included,
+	}
+	for lk, capVal := range p.Locks {
+		if existing, ok := e.lockCaps[lk]; !ok || capVal > existing {
+			e.lockCaps[lk] = capVal
+		}
+	}
+	e.runs[runID] = ar
+	return ar, nil
+}
+
+func computeCounts(jobs map[string]*store.JobRunRecord) store.JobCounts {
+	var c store.JobCounts
+	for _, j := range jobs {
+		c.Total++
+		switch j.Status {
+		case "pending":
+			c.Pending++
+		case "queued":
+			c.Queued++
+		case "leased", "running":
+			c.Running++
+		case "succeeded":
+			c.Succeeded++
+		case "failed":
+			c.Failed++
+		case "skipped":
+			c.Skipped++
+		case "cancelled":
+			c.Cancelled++
+		}
+	}
+	return c
+}

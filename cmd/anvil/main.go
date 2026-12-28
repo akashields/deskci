@@ -1,0 +1,416 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/akashields/anvil/internal/agent"
+	"github.com/akashields/anvil/internal/pipeline"
+	"github.com/akashields/anvil/internal/protocol"
+	"github.com/akashields/anvil/internal/runner"
+	"github.com/akashields/anvil/internal/scheduler"
+	"github.com/akashields/anvil/internal/server"
+	"github.com/akashields/anvil/internal/store"
+	"github.com/spf13/cobra"
+)
+
+var versionStr = "0.1.0"
+
+func main() {
+	root := &cobra.Command{
+		Use:     "anvil",
+		Short:   "Anvil — local distributed build orchestrator and agent runner",
+		Version: versionStr,
+	}
+
+	root.AddCommand(
+		newUpCmd(),
+		newServerCmd(),
+		newAgentCmd(),
+		newRunCmd(),
+		newValidateCmd(),
+	)
+
+	if err := root.Execute(); err != nil {
+		os.Exit(1)
+	}
+}
+
+func newUpCmd() *cobra.Command {
+	var file, workspace, dataDir, listen string
+	var workers int
+	var tags []string
+	var openBrowser, autoRun bool
+
+	cmd := &cobra.Command{
+		Use:   "up",
+		Short: "Start orchestrator + local worker agent + Web UI in one command",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			file = resolveDefaultPipeline(file)
+			if workspace == "" {
+				if file != "" {
+					workspace = filepath.Dir(file)
+				} else {
+					workspace, _ = os.Getwd()
+				}
+			}
+			if dataDir == "" {
+				dataDir = filepath.Join(workspace, ".anvil")
+			}
+
+			st, err := store.Open(dataDir)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			serverURL := "http://" + normalizeClientHost(listen)
+			eng := scheduler.NewEngine(st, serverURL, file, workspace)
+			srv := server.New(st, eng)
+
+			httpSrv := &http.Server{
+				Addr:    listen,
+				Handler: srv.Handler(),
+			}
+
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			go func() {
+				log.Printf("Anvil UI & API listening on %s (pipeline: %s)", serverURL, file)
+				if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+					log.Fatalf("server error: %v", err)
+				}
+			}()
+
+			// Give HTTP listener a brief moment to bind
+			time.Sleep(150 * time.Millisecond)
+
+			ag := agent.New(agent.Config{
+				ServerURL: serverURL,
+				Name:      "local-worker",
+				Slots:     workers,
+				Tags:      tags,
+			})
+			go func() {
+				_ = ag.Run(ctx)
+			}()
+
+			if openBrowser {
+				openURL(serverURL)
+			}
+
+			if autoRun && file != "" {
+				time.Sleep(300 * time.Millisecond)
+				if _, err := eng.StartRun(scheduler.StartRunRequest{PipelineFile: file, WorkspaceDir: workspace}); err != nil {
+					log.Printf("auto-run failed: %v", err)
+				}
+			}
+
+			<-ctx.Done()
+			log.Printf("Shutting down Anvil...")
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return httpSrv.Shutdown(shutCtx)
+		},
+	}
+
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to anvil.yml pipeline file")
+	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Workspace root directory")
+	cmd.Flags().StringVar(&dataDir, "data", "", "Data directory for SQLite DB & logs (default <workspace>/.anvil)")
+	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:5050", "HTTP listen address (use 0.0.0.0:5050 for LAN agents)")
+	cmd.Flags().IntVar(&workers, "workers", 4, "Number of concurrent local worker slots")
+	cmd.Flags().StringSliceVar(&tags, "tags", nil, "Additional capability tags for the local worker")
+	cmd.Flags().BoolVar(&openBrowser, "open", false, "Open the Web UI in your default browser")
+	cmd.Flags().BoolVar(&autoRun, "run", false, "Immediately trigger a pipeline run on startup")
+	return cmd
+}
+
+func newServerCmd() *cobra.Command {
+	var file, workspace, dataDir, listen string
+
+	cmd := &cobra.Command{
+		Use:   "server",
+		Short: "Run the standalone Anvil orchestrator server & Web UI",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			file = resolveDefaultPipeline(file)
+			if workspace == "" {
+				if file != "" {
+					workspace = filepath.Dir(file)
+				} else {
+					workspace, _ = os.Getwd()
+				}
+			}
+			if dataDir == "" {
+				dataDir = filepath.Join(workspace, ".anvil")
+			}
+
+			st, err := store.Open(dataDir)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+
+			serverURL := "http://" + normalizeClientHost(listen)
+			eng := scheduler.NewEngine(st, serverURL, file, workspace)
+			srv := server.New(st, eng)
+
+			httpSrv := &http.Server{Addr: listen, Handler: srv.Handler()}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+
+			go func() {
+				log.Printf("Anvil server listening on %s (Web UI: %s)", listen, serverURL)
+				if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+					log.Fatalf("server error: %v", err)
+				}
+			}()
+
+			<-ctx.Done()
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return httpSrv.Shutdown(shutCtx)
+		},
+	}
+
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Default anvil.yml pipeline file")
+	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Default workspace directory")
+	cmd.Flags().StringVar(&dataDir, "data", "", "Data directory for SQLite DB & logs")
+	cmd.Flags().StringVar(&listen, "listen", "0.0.0.0:5050", "HTTP listen address")
+	return cmd
+}
+
+func newAgentCmd() *cobra.Command {
+	agentCmd := &cobra.Command{
+		Use:   "agent",
+		Short: "Run and manage Anvil build agents",
+	}
+
+	var serverURL, name string
+	var slots int
+	var tags, pathMaps []string
+
+	runCmd := &cobra.Command{
+		Use:   "run",
+		Short: "Connect an agent to an Anvil orchestrator and execute jobs",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var parsedMaps []runner.PathMapping
+			for _, pm := range pathMaps {
+				parts := strings.SplitN(pm, "=", 2)
+				if len(parts) == 2 {
+					parsedMaps = append(parsedMaps, runner.PathMapping{From: parts[0], To: parts[1]})
+				}
+			}
+			ag := agent.New(agent.Config{
+				ServerURL: serverURL,
+				Name:      name,
+				Slots:     slots,
+				Tags:      tags,
+				PathMaps:  parsedMaps,
+			})
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return ag.Run(ctx)
+		},
+	}
+
+	runCmd.Flags().StringVarP(&serverURL, "server", "s", "http://127.0.0.1:5050", "Orchestrator server URL")
+	runCmd.Flags().StringVarP(&name, "name", "n", "", "Display name for this agent")
+	runCmd.Flags().IntVar(&slots, "slots", 2, "Concurrent job slots on this agent")
+	runCmd.Flags().StringSliceVar(&tags, "tags", nil, "Capability tags (e.g. vs2022,dotnet10,biztalk)")
+	runCmd.Flags().StringSliceVar(&pathMaps, "path-map", nil, "Path prefix rewrite for WSL/Linux (e.g. C:\\TFS=/mnt/c/TFS)")
+
+	agentCmd.AddCommand(runCmd)
+	return agentCmd
+}
+
+func newRunCmd() *cobra.Command {
+	var serverURL, file, workspace string
+	var targets, from, params []string
+	var failFast, watch bool
+
+	cmd := &cobra.Command{
+		Use:   "run",
+		Short: "Trigger a pipeline run against a running Anvil server",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			paramMap := parseParamFlags(params)
+			body, _ := json.Marshal(scheduler.StartRunRequest{
+				PipelineFile: file,
+				WorkspaceDir: workspace,
+				Params:       paramMap,
+				Targets:      targets,
+				From:         from,
+				FailFast:     failFast,
+			})
+			resp, err := http.Post(strings.TrimRight(serverURL, "/")+"/api/runs", "application/json", bytes.NewReader(body))
+			if err != nil {
+				return fmt.Errorf("connect to %s: %w", serverURL, err)
+			}
+			defer resp.Body.Close()
+			respBytes, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode >= 300 {
+				return fmt.Errorf("server returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+			}
+			var run store.RunRecord
+			_ = json.Unmarshal(respBytes, &run)
+			fmt.Printf("Started run %s  build=%s  pipeline=%s  jobs=%d\n", run.ID, run.BuildNumber, run.PipelineName, run.JobCounts.Total)
+			fmt.Printf("Web UI: %s/runs/%s\n", strings.TrimRight(serverURL, "/"), run.ID)
+
+			if !watch {
+				return nil
+			}
+			return watchRun(serverURL, run.ID)
+		},
+	}
+
+	cmd.Flags().StringVarP(&serverURL, "server", "s", "http://127.0.0.1:5050", "Orchestrator server URL")
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Pipeline file override")
+	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Workspace directory override")
+	cmd.Flags().StringSliceVar(&targets, "target", nil, "Build only these target jobs/stages and their dependencies")
+	cmd.Flags().StringSliceVar(&from, "from", nil, "Build starting from these jobs/stages and all downstream dependents")
+	cmd.Flags().StringSliceVarP(&params, "param", "p", nil, "Parameter override (key=value)")
+	cmd.Flags().BoolVar(&failFast, "fail-fast", false, "Cancel remaining jobs on first failure")
+	cmd.Flags().BoolVar(&watch, "watch", true, "Stream live job status until run finishes")
+	return cmd
+}
+
+func newValidateCmd() *cobra.Command {
+	var file string
+	var params []string
+
+	cmd := &cobra.Command{
+		Use:   "validate",
+		Short: "Parse and validate anvil.yml includes, templates, matrices, and DAG",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			file = resolveDefaultPipeline(file)
+			if file == "" {
+				return fmt.Errorf("no anvil.yml found (pass --file)")
+			}
+			p, err := pipeline.Load(file, parseParamFlags(params))
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Pipeline valid: %s (%s)\n", p.Name, p.SourceFile)
+			fmt.Printf("  Build format : %s\n", p.BuildNumberFormat)
+			fmt.Printf("  Stages       : %d\n", len(p.Stages))
+			fmt.Printf("  Jobs         : %d\n", len(p.Jobs))
+			fmt.Printf("  Locks        : %v\n", p.Locks)
+			fmt.Printf("  DAG Order    : %s\n", strings.Join(p.Order, " -> "))
+			return nil
+		},
+	}
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to anvil.yml")
+	cmd.Flags().StringSliceVarP(&params, "param", "p", nil, "Parameter override (key=value)")
+	return cmd
+}
+
+func watchRun(serverURL, runID string) error {
+	req, _ := http.NewRequest(http.MethodGet, strings.TrimRight(serverURL, "/")+"/api/events?runId="+runID, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var evt protocol.UIEvent
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &evt); err != nil {
+			continue
+		}
+		switch evt.Type {
+		case "job_updated":
+			b, _ := json.Marshal(evt.Data)
+			var jr store.JobRunRecord
+			if json.Unmarshal(b, &jr) == nil {
+				fmt.Printf("  [%-9s] %-24s (agent=%s)\n", strings.ToUpper(jr.Status), jr.JobID, jr.AgentName)
+			}
+		case "run_updated":
+			b, _ := json.Marshal(evt.Data)
+			var rr store.RunRecord
+			if json.Unmarshal(b, &rr) == nil {
+				if rr.Status == "succeeded" || rr.Status == "failed" || rr.Status == "cancelled" {
+					fmt.Printf("\nRun %s finished: %s (succeeded=%d failed=%d skipped=%d)\n",
+						rr.ID, strings.ToUpper(rr.Status), rr.JobCounts.Succeeded, rr.JobCounts.Failed, rr.JobCounts.Skipped)
+					if rr.Status != "succeeded" {
+						os.Exit(1)
+					}
+					return nil
+				}
+			}
+		}
+	}
+	return sc.Err()
+}
+
+func resolveDefaultPipeline(file string) string {
+	if file != "" {
+		abs, _ := filepath.Abs(file)
+		return abs
+	}
+	for _, candidate := range []string{"anvil.yml", "anvil.yaml"} {
+		if _, err := os.Stat(candidate); err == nil {
+			abs, _ := filepath.Abs(candidate)
+			return abs
+		}
+	}
+	return ""
+}
+
+func parseParamFlags(pairs []string) map[string]any {
+	out := map[string]any{}
+	for _, p := range pairs {
+		kv := strings.SplitN(p, "=", 2)
+		if len(kv) == 2 {
+			val := kv[1]
+			if strings.EqualFold(val, "true") {
+				out[kv[0]] = true
+			} else if strings.EqualFold(val, "false") {
+				out[kv[0]] = false
+			} else {
+				out[kv[0]] = val
+			}
+		}
+	}
+	return out
+}
+
+func normalizeClientHost(listen string) string {
+	if strings.HasPrefix(listen, "0.0.0.0:") {
+		return "127.0.0.1:" + strings.TrimPrefix(listen, "0.0.0.0:")
+	}
+	if strings.HasPrefix(listen, ":") {
+		return "127.0.0.1" + listen
+	}
+	return listen
+}
+
+func openURL(u string) {
+	switch runtime.GOOS {
+	case "windows":
+		_ = exec.Command("cmd", "/c", "start", u).Start()
+	case "darwin":
+		_ = exec.Command("open", u).Start()
+	default:
+		_ = exec.Command("xdg-open", u).Start()
+	}
+}

@@ -1,0 +1,146 @@
+export interface JobCounts {
+  total: number;
+  pending: number;
+  queued: number;
+  running: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  cancelled: number;
+}
+
+export interface RunRecord {
+  id: string;
+  buildId: number;
+  buildNumber: string;
+  pipelineName: string;
+  pipelineFile: string;
+  workspaceDir: string;
+  artifactsDir: string;
+  status: string;
+  failFast: boolean;
+  params: Record<string, unknown>;
+  variables: Record<string, string>;
+  targets?: string[];
+  from?: string[];
+  createdAt: string;
+  startedAt?: string;
+  finishedAt?: string;
+  jobCounts: JobCounts;
+}
+
+export interface Issue {
+  type: string;
+  message: string;
+  step?: string;
+  source?: string;
+}
+
+export interface StepRunRecord {
+  runId: string;
+  jobId: string;
+  stepIndex: number;
+  name: string;
+  kind: string;
+  status: string;
+  exitCode: number;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface JobRunRecord {
+  runId: string;
+  jobId: string;
+  stageId: string;
+  displayName: string;
+  status: string;
+  agentId?: string;
+  agentName?: string;
+  slotIndex: number;
+  attempt: number;
+  dependsOn: string[];
+  locks?: string[];
+  demands?: string[];
+  outputs?: Record<string, string>;
+  issues?: Issue[];
+  exitCode: number;
+  errorMsg?: string;
+  queuedAt?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  steps?: StepRunRecord[];
+}
+
+export interface StageInfo {
+  id: string;
+  displayName: string;
+  dependsOn: string[];
+  jobIds: string[];
+}
+
+export interface RunDetailResponse {
+  run: RunRecord;
+  stages: StageInfo[];
+  locks: Record<string, number>;
+  jobs: JobRunRecord[];
+}
+
+export interface LogEntry {
+  seq: number;
+  ts: string;
+  stepIndex: number;
+  stream: 'stdout' | 'stderr' | 'system';
+  text: string;
+}
+
+export interface AgentRecord {
+  id: string;
+  name: string;
+  hostname: string;
+  os: string;
+  arch: string;
+  cpuCount: number;
+  slots: number;
+  busySlots: number;
+  tags: string[];
+  capabilities: Record<string, string>;
+  status: 'online' | 'offline';
+  drained: boolean;
+  connectedAt: string;
+  lastSeenAt: string;
+}
+
+export interface LockSnapshot {
+  name: string;
+  capacity: number;
+  inUse: number;
+  holders: string[];
+}
+
+export interface ParameterSpec {
+  name: string;
+  displayName?: string;
+  type: string;
+  default: unknown;
+  values?: string[];
+}
+
+export interface PipelineMetaResponse {
+  loaded: boolean;
+  workspaceDir?: string;
+  pipeline?: {
+    name: string;
+    sourceFile: string;
+    buildNumberFormat: string;
+    parameters: ParameterSpec[];
+    stages: StageInfo[];
+    locks: Record<string, number>;
+    order: string[];
+  };
+}
+
+export interface ArtifactItem {
+  name: string;
+  path: string;
+  size: number;
+}

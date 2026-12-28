@@ -1,0 +1,26 @@
+job: "${{ parameters.name }}"
+displayName: "${{ parameters.name }}"
+dependsOn: "${{ parameters.dependsOn }}"
+steps:
+  - name: Build & Pack NuPkg
+    pwsh: |
+      $esc = [char]27
+      $ver = "$(Build.BuildNumber)"
+      $proj = "${{ parameters.project }}"
+      $artDir = "$(Anvil.ArtifactsDir)"
+      New-Item -ItemType Directory -Force -Path $artDir | Out-Null
+      if ((Test-Path $proj) -and (dotnet --list-sdks 2>$null)) {
+        Write-Host "$esc[36m==> dotnet pack $proj -c ${{ parameters.configuration }} -p:PackageVersion=$ver$esc[0m"
+        dotnet pack $proj -c "${{ parameters.configuration }}" -p:PackageVersion=$ver -o $artDir --nologo
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      } else {
+        Write-Host "$esc[36m==> Building & packing ${{ parameters.name }} ($ver) [Config: ${{ parameters.configuration }}]$esc[0m"
+        Start-Sleep -Milliseconds 600
+        $pkgPath = Join-Path $artDir "${{ parameters.name }}.$ver.nupkg"
+        "Anvil NuPkg ${{ parameters.name }} v$ver" | Set-Content -Path $pkgPath
+        Write-Host "$esc[32m  Packed -> $pkgPath$esc[0m"
+      }
+  - name: Publish NuPkg Artifact
+    publish:
+      name: nupkg
+      path: "artifacts/nupkg/${{ parameters.name }}.*.nupkg"

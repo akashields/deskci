@@ -1,0 +1,17 @@
+stages:
+  - stage: ApiDomains
+    displayName: 3. API Domains
+    dependsOn: [CoreLibraries]
+    jobs:
+      - template: ../templates/domain.yml
+        with:
+          configuration: "${{ parameters.configuration }}"
+          runTests: "${{ parameters.runTests }}"
+          simulateFailure: "${{ parameters.simulateFailure }}"
+          matrix:
+            - { name: Domain_Billing,   dependsOn: [Lib_Domain], locks: [shared-common-proj] }
+            - { name: Domain_Orders,    dependsOn: [Lib_Domain], locks: [shared-common-proj] }
+            - { name: Domain_Inventory, dependsOn: [Lib_Data] }
+            - { name: Domain_Notify,    dependsOn: [Lib_Messaging] }
+            - { name: Domain_Identity,  dependsOn: [Lib_Foundation] }
+            - { name: Domain_Analytics, dependsOn: [Lib_Data, Lib_Messaging] }

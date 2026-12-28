@@ -1,0 +1,13 @@
+stages:
+  - stage: Applications
+    displayName: 4. Applications
+    dependsOn: [ApiDomains]
+    jobs:
+      - template: ../templates/app.yml
+        with:
+          configuration: "${{ parameters.configuration }}"
+          matrix:
+            - { name: App_BillingWeb,  dependsOn: [Domain_Billing, Domain_Identity] }
+            - { name: App_OrderPortal, dependsOn: [Domain_Orders, Domain_Inventory] }
+            - { name: App_WorkerSvc,   dependsOn: [Domain_Notify, Domain_Analytics] }
+            - { name: App_AdminUI,     dependsOn: [Domain_Identity, Domain_Analytics] }
