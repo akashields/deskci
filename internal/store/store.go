@@ -21,6 +21,7 @@ type Store struct {
 
 type RunRecord struct {
 	ID            string            `json:"id"`
+	PipelineID    string            `json:"pipelineId,omitempty"`
 	BuildID       int64             `json:"buildId"`
 	BuildNumber   string            `json:"buildNumber"`
 	PipelineName  string            `json:"pipelineName"`
@@ -38,6 +39,20 @@ type RunRecord struct {
 	StartedAt     *time.Time        `json:"startedAt,omitempty"`
 	FinishedAt    *time.Time        `json:"finishedAt,omitempty"`
 	JobCounts     JobCounts         `json:"jobCounts"`
+}
+
+type PipelineRecord struct {
+	ID           string            `json:"id"`
+	Slug         string            `json:"slug"`
+	Name         string            `json:"name"`
+	Description  string            `json:"description,omitempty"`
+	PipelinesDir string            `json:"pipelinesDir"`
+	PipelineFile string            `json:"pipelineFile"` // Full path or relative to PipelinesDir
+	WorkspaceDir string            `json:"workspaceDir"`
+	Variables    map[string]string `json:"variables"`
+	CreatedAt    time.Time         `json:"createdAt"`
+	UpdatedAt    time.Time         `json:"updatedAt"`
+	LastRun      *RunRecord        `json:"lastRun,omitempty"`
 }
 
 type JobCounts struct {
@@ -160,8 +175,22 @@ func (s *Store) migrate() error {
 		value TEXT NOT NULL
 	);
 
+	CREATE TABLE IF NOT EXISTS pipelines (
+		id TEXT PRIMARY KEY,
+		slug TEXT NOT NULL UNIQUE,
+		name TEXT NOT NULL,
+		description TEXT NOT NULL DEFAULT '',
+		pipelines_dir TEXT NOT NULL,
+		pipeline_file TEXT NOT NULL,
+		workspace_dir TEXT NOT NULL,
+		variables_json TEXT NOT NULL DEFAULT '{}',
+		created_at DATETIME NOT NULL,
+		updated_at DATETIME NOT NULL
+	);
+
 	CREATE TABLE IF NOT EXISTS runs (
 		id TEXT PRIMARY KEY,
+		pipeline_id TEXT NOT NULL DEFAULT '',
 		build_id INTEGER NOT NULL,
 		build_number TEXT NOT NULL,
 		pipeline_name TEXT NOT NULL,
@@ -239,8 +268,13 @@ func (s *Store) migrate() error {
 	CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC);
 	CREATE INDEX IF NOT EXISTS idx_job_runs_run ON job_runs(run_id);
 	`
-	_, err := s.db.Exec(schema)
-	return err
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	// Backwards-compatible migration for existing deskci.db files created before pipeline_id
+	_, _ = s.db.Exec(`ALTER TABLE runs ADD COLUMN pipeline_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_runs_pipeline ON runs(pipeline_id, created_at DESC)`)
+	return nil
 }
 
 // NextRevision atomically increments and returns the revision counter for a key.
@@ -299,6 +333,91 @@ func (s *Store) DeleteSetting(key string) error {
 	return err
 }
 
+func (s *Store) CreatePipelineRecord(p *PipelineRecord) error {
+	if p.Variables == nil {
+		p.Variables = map[string]string{}
+	}
+	varsB, _ := json.Marshal(p.Variables)
+	now := time.Now().UTC()
+	if p.CreatedAt.IsZero() {
+		p.CreatedAt = now
+	}
+	p.UpdatedAt = now
+	_, err := s.db.Exec(`
+		INSERT INTO pipelines (id, slug, name, description, pipelines_dir, pipeline_file, workspace_dir, variables_json, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.Slug, p.Name, p.Description, p.PipelinesDir, p.PipelineFile, p.WorkspaceDir, string(varsB), p.CreatedAt, p.UpdatedAt)
+	return err
+}
+
+func (s *Store) UpdatePipelineRecord(p *PipelineRecord) error {
+	if p.Variables == nil {
+		p.Variables = map[string]string{}
+	}
+	varsB, _ := json.Marshal(p.Variables)
+	p.UpdatedAt = time.Now().UTC()
+	_, err := s.db.Exec(`
+		UPDATE pipelines SET
+			slug = ?, name = ?, description = ?, pipelines_dir = ?, pipeline_file = ?,
+			workspace_dir = ?, variables_json = ?, updated_at = ?
+		WHERE id = ?`,
+		p.Slug, p.Name, p.Description, p.PipelinesDir, p.PipelineFile, p.WorkspaceDir, string(varsB), p.UpdatedAt, p.ID)
+	return err
+}
+
+func (s *Store) DeletePipelineRecord(id string) error {
+	_, err := s.db.Exec(`DELETE FROM pipelines WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) GetPipelineRecord(idOrSlug string) (*PipelineRecord, error) {
+	var p PipelineRecord
+	var varsJ string
+	err := s.db.QueryRow(`
+		SELECT id, slug, name, description, pipelines_dir, pipeline_file, workspace_dir, variables_json, created_at, updated_at
+		FROM pipelines WHERE id = ? OR slug = ? LIMIT 1`, idOrSlug, idOrSlug).Scan(
+		&p.ID, &p.Slug, &p.Name, &p.Description, &p.PipelinesDir, &p.PipelineFile, &p.WorkspaceDir, &varsJ, &p.CreatedAt, &p.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	p.Variables = map[string]string{}
+	_ = json.Unmarshal([]byte(varsJ), &p.Variables)
+	if recent, err := s.ListRunsByPipeline(p.ID, 1); err == nil && len(recent) > 0 {
+		p.LastRun = &recent[0]
+	}
+	return &p, nil
+}
+
+func (s *Store) ListPipelineRecords() ([]PipelineRecord, error) {
+	rows, err := s.db.Query(`
+		SELECT id, slug, name, description, pipelines_dir, pipeline_file, workspace_dir, variables_json, created_at, updated_at
+		FROM pipelines ORDER BY name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []PipelineRecord
+	for rows.Next() {
+		var p PipelineRecord
+		var varsJ string
+		if err := rows.Scan(&p.ID, &p.Slug, &p.Name, &p.Description, &p.PipelinesDir, &p.PipelineFile, &p.WorkspaceDir, &varsJ, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		p.Variables = map[string]string{}
+		_ = json.Unmarshal([]byte(varsJ), &p.Variables)
+		list = append(list, p)
+	}
+	for i := range list {
+		if recent, err := s.ListRunsByPipeline(list[i].ID, 1); err == nil && len(recent) > 0 {
+			list[i].LastRun = &recent[0]
+		}
+	}
+	if list == nil {
+		list = []PipelineRecord{}
+	}
+	return list, nil
+}
+
 func (s *Store) CreateRun(r *RunRecord, jobs []JobRunRecord) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -312,10 +431,10 @@ func (s *Store) CreateRun(r *RunRecord, jobs []JobRunRecord) error {
 	fromB, _ := json.Marshal(r.From)
 
 	_, err = tx.Exec(`
-		INSERT INTO runs (id, build_id, build_number, pipeline_name, pipeline_file, workspace_dir, artifacts_dir,
+		INSERT INTO runs (id, pipeline_id, build_id, build_number, pipeline_name, pipeline_file, workspace_dir, artifacts_dir,
 			status, fail_fast, params_json, variables_json, targets_json, from_json, dag_json, created_at, started_at, finished_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ID, r.BuildID, r.BuildNumber, r.PipelineName, r.PipelineFile, r.WorkspaceDir, r.ArtifactsDir,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.PipelineID, r.BuildID, r.BuildNumber, r.PipelineName, r.PipelineFile, r.WorkspaceDir, r.ArtifactsDir,
 		r.Status, boolToInt(r.FailFast), string(paramsB), string(varsB), string(targetsB), string(fromB),
 		r.DagJSON, r.CreatedAt.UTC(), r.StartedAt, r.FinishedAt)
 	if err != nil {
@@ -396,13 +515,28 @@ func (s *Store) UpdateStepRun(st *StepRunRecord) error {
 }
 
 func (s *Store) ListRuns(limit int) ([]RunRecord, error) {
+	return s.ListRunsByPipeline("", limit)
+}
+
+func (s *Store) ListRunsByPipeline(pipelineID string, limit int) ([]RunRecord, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	rows, err := s.db.Query(`
-		SELECT id, build_id, build_number, pipeline_name, pipeline_file, workspace_dir, artifacts_dir,
-			status, fail_fast, params_json, variables_json, targets_json, from_json, created_at, started_at, finished_at
-		FROM runs ORDER BY created_at DESC LIMIT ?`, limit)
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if pipelineID != "" {
+		rows, err = s.db.Query(`
+			SELECT id, pipeline_id, build_id, build_number, pipeline_name, pipeline_file, workspace_dir, artifacts_dir,
+				status, fail_fast, params_json, variables_json, targets_json, from_json, created_at, started_at, finished_at
+			FROM runs WHERE pipeline_id = ? ORDER BY created_at DESC LIMIT ?`, pipelineID, limit)
+	} else {
+		rows, err = s.db.Query(`
+			SELECT id, pipeline_id, build_id, build_number, pipeline_name, pipeline_file, workspace_dir, artifacts_dir,
+				status, fail_fast, params_json, variables_json, targets_json, from_json, created_at, started_at, finished_at
+			FROM runs ORDER BY created_at DESC LIMIT ?`, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -413,7 +547,7 @@ func (s *Store) ListRuns(limit int) ([]RunRecord, error) {
 		var r RunRecord
 		var failFast int
 		var paramsJ, varsJ, targetsJ, fromJ string
-		if err := rows.Scan(&r.ID, &r.BuildID, &r.BuildNumber, &r.PipelineName, &r.PipelineFile,
+		if err := rows.Scan(&r.ID, &r.PipelineID, &r.BuildID, &r.BuildNumber, &r.PipelineName, &r.PipelineFile,
 			&r.WorkspaceDir, &r.ArtifactsDir, &r.Status, &failFast, &paramsJ, &varsJ, &targetsJ, &fromJ,
 			&r.CreatedAt, &r.StartedAt, &r.FinishedAt); err != nil {
 			return nil, err
@@ -437,10 +571,10 @@ func (s *Store) GetRun(runID string) (*RunRecord, error) {
 	var failFast int
 	var paramsJ, varsJ, targetsJ, fromJ string
 	err := s.db.QueryRow(`
-		SELECT id, build_id, build_number, pipeline_name, pipeline_file, workspace_dir, artifacts_dir,
+		SELECT id, pipeline_id, build_id, build_number, pipeline_name, pipeline_file, workspace_dir, artifacts_dir,
 			status, fail_fast, params_json, variables_json, targets_json, from_json, dag_json, created_at, started_at, finished_at
 		FROM runs WHERE id = ?`, runID).Scan(
-		&r.ID, &r.BuildID, &r.BuildNumber, &r.PipelineName, &r.PipelineFile,
+		&r.ID, &r.PipelineID, &r.BuildID, &r.BuildNumber, &r.PipelineName, &r.PipelineFile,
 		&r.WorkspaceDir, &r.ArtifactsDir, &r.Status, &failFast, &paramsJ, &varsJ, &targetsJ, &fromJ,
 		&r.DagJSON, &r.CreatedAt, &r.StartedAt, &r.FinishedAt)
 	if err != nil {

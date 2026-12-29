@@ -175,11 +175,17 @@ func mcpToolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
+			"name":        "deskci_list_pipelines",
+			"description": "Lists all registered pipelines in DeskCI (e.g. Dev, Main, Hotfix, other projects) along with their YAML storage path, source code workspaceDir, variable overrides, and active pipeline ID.",
+			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
 			"name":        "deskci_scan_dotnet_workspace",
-			"description": "Scans the DeskCI workspace for .sln, .slnx, .csproj, .vbproj, .btproj, and *.cake files. Extracts ProjectReferences, internal 1.0.0-* PackageReferences, Cake Task() targets, and detects shared projects appearing in multiple solutions (recommended for DeskCI locks:).",
+			"description": "Scans a DeskCI pipeline's source code workspace for .sln, .slnx, .csproj, .vbproj, .btproj, and *.cake files. Extracts ProjectReferences, internal 1.0.0-* PackageReferences, Cake Task() targets, and detects shared projects appearing in multiple solutions (recommended for DeskCI locks:).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
+					"pipelineId":  map[string]any{"type": "string", "description": "Optional pipeline ID or slug (defaults to active pipeline)."},
 					"subdir":      map[string]any{"type": "string", "description": "Optional relative subdirectory to scan."},
 					"filter":      map[string]any{"type": "string", "description": "Optional case-insensitive substring filter on solution/project names or paths."},
 					"maxProjects": map[string]any{"type": "integer", "description": "Maximum projects to return (default 250)."},
@@ -188,17 +194,23 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "deskci_list_pipeline_files",
-			"description": "Lists all YAML pipeline files (deskci.yml, included pipelines/*.yml, and templates/*.yml) in the active workspace.",
-			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+			"description": "Lists all YAML pipeline files (deskci.yml, included pipelines/*.yml, and templates/*.yml) for a pipeline.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"pipelineId": map[string]any{"type": "string", "description": "Optional pipeline ID or slug (defaults to active pipeline)."},
+				},
+			},
 		},
 		{
 			"name":        "deskci_read_pipeline_file",
-			"description": "Reads the contents of a YAML pipeline file relative to the workspace root.",
+			"description": "Reads the contents of a YAML pipeline file relative to the pipeline's storage folder.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"path"},
 				"properties": map[string]any{
-					"path": map[string]any{"type": "string", "description": "Relative path, e.g. 'deskci.yml' or 'pipelines/domains.yml'."},
+					"pipelineId": map[string]any{"type": "string", "description": "Optional pipeline ID or slug."},
+					"path":       map[string]any{"type": "string", "description": "Relative path, e.g. 'deskci.yml' or 'pipelines/domains.yml'."},
 				},
 			},
 		},
@@ -208,20 +220,22 @@ func mcpToolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"path":    map[string]any{"type": "string", "description": "Optional relative path of an unsaved draft file to override in memory."},
-					"content": map[string]any{"type": "string", "description": "Unsaved YAML content for 'path'."},
+					"pipelineId": map[string]any{"type": "string", "description": "Optional pipeline ID or slug."},
+					"path":       map[string]any{"type": "string", "description": "Optional relative path of an unsaved draft file to override in memory."},
+					"content":    map[string]any{"type": "string", "description": "Unsaved YAML content for 'path'."},
 				},
 			},
 		},
 		{
 			"name":        "deskci_write_pipeline_file",
-			"description": "Creates or updates a .yml/.yaml pipeline file inside the workspace root and immediately returns the full-pipeline validation result.",
+			"description": "Creates or updates a .yml/.yaml pipeline file inside the pipeline's storage folder and immediately returns the full-pipeline validation result.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"path", "content"},
 				"properties": map[string]any{
-					"path":    map[string]any{"type": "string", "description": "Relative .yml/.yaml path inside workspace."},
-					"content": map[string]any{"type": "string", "description": "Full YAML file contents to write."},
+					"pipelineId": map[string]any{"type": "string", "description": "Optional pipeline ID or slug."},
+					"path":       map[string]any{"type": "string", "description": "Relative .yml/.yaml path inside pipeline storage."},
+					"content":    map[string]any{"type": "string", "description": "Full YAML file contents to write."},
 				},
 			},
 		},
@@ -244,14 +258,15 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "deskci_trigger_run",
-			"description": "Triggers a DeskCI pipeline build against the running server (supports scoped --target / --from runs and parameter overrides).",
+			"description": "Triggers a DeskCI pipeline build against the running server (supports pipelineId, scoped --target / --from runs, and parameter overrides).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"targets":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Build only these target jobs/stages and their dependencies."},
-					"from":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Build starting from these jobs/stages and downstream dependents."},
-					"params":   map[string]any{"type": "object", "description": "Parameter overrides (key/value)."},
-					"failFast": map[string]any{"type": "boolean", "description": "Cancel remaining jobs on first failure."},
+					"pipelineId": map[string]any{"type": "string", "description": "Optional pipeline ID or slug (defaults to active pipeline)."},
+					"targets":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Build only these target jobs/stages and their dependencies."},
+					"from":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Build starting from these jobs/stages and downstream dependents."},
+					"params":     map[string]any{"type": "object", "description": "Parameter overrides (key/value)."},
+					"failFast":   map[string]any{"type": "boolean", "description": "Cancel remaining jobs on first failure."},
 				},
 			},
 		},
@@ -297,10 +312,22 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 	case "deskci_get_schema":
 		return string(DeskCISchemaJSON), false
 
+	case "deskci_list_pipelines":
+		list, _ := s.store.ListPipelineRecords()
+		b, _ := json.MarshalIndent(map[string]any{
+			"activePipelineId": s.engine.ActivePipelineID(),
+			"pipelinesRoot":    s.engine.PipelinesStorageRoot(),
+			"pipelines":        list,
+		}, "", "  ")
+		return string(b), false
+
 	case "deskci_scan_dotnet_workspace":
-		ws := s.engine.DefaultWorkspaceDir()
+		_, _, ws, _, _, err := s.engine.ResolvePipelineContext(strArg("pipelineId"))
+		if err != nil {
+			return err.Error(), true
+		}
 		if ws == "" {
-			return "No workspace directory is configured on this DeskCI server.", true
+			return "No workspace directory is configured on this DeskCI pipeline.", true
 		}
 		res, err := scanner.ScanWorkspace(ws, strArg("subdir"), strArg("filter"), intArg("maxProjects"))
 		if err != nil {
@@ -310,12 +337,12 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 		return string(b), false
 
 	case "deskci_list_pipeline_files":
-		files := s.collectEditorFiles()
+		files := s.collectEditorFilesFor(strArg("pipelineId"))
 		b, _ := json.MarshalIndent(files, "", "  ")
 		return string(b), false
 
 	case "deskci_read_pipeline_file":
-		full, err := s.resolvePipelineFile(strArg("path"))
+		full, err := s.resolvePipelineFileFor(strArg("pipelineId"), strArg("path"))
 		if err != nil {
 			return err.Error(), true
 		}
@@ -326,13 +353,14 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 		return string(data), false
 
 	case "deskci_validate_pipeline":
-		rootFile := s.engine.DefaultPipelineFile()
-		if rootFile == "" {
+		pID := strArg("pipelineId")
+		_, rootFile, _, _, _, err := s.engine.ResolvePipelineContext(pID)
+		if err != nil || rootFile == "" {
 			return "No root deskci.yml configured.", true
 		}
 		overrides := map[string][]byte{}
 		if p := strArg("path"); p != "" {
-			full, err := s.resolvePipelineFile(p)
+			full, err := s.resolvePipelineFileFor(pID, p)
 			if err != nil {
 				return err.Error(), true
 			}
@@ -354,9 +382,10 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 		return string(b), false
 
 	case "deskci_write_pipeline_file":
+		pID := strArg("pipelineId")
 		rel := strArg("path")
 		content := strArg("content")
-		full, err := s.resolvePipelineFile(rel)
+		full, err := s.resolvePipelineFileFor(pID, rel)
 		if err != nil {
 			return err.Error(), true
 		}
@@ -370,9 +399,8 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 			return err.Error(), true
 		}
-		// Immediately validate the whole pipeline after saving
 		out := map[string]any{"saved": true, "path": filepath.ToSlash(rel)}
-		if rf := s.engine.DefaultPipelineFile(); rf != "" {
+		if _, rf, _, _, _, err := s.engine.ResolvePipelineContext(pID); err == nil && rf != "" {
 			if p, verr := pipeline.Load(rf, nil); verr != nil {
 				out["valid"] = false
 				out["validationError"] = verr.Error()
@@ -423,10 +451,11 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 		}
 		failFast, _ := args["failFast"].(bool)
 		run, err := s.engine.StartRun(scheduler.StartRunRequest{
-			Targets:  strSliceArg("targets"),
-			From:     strSliceArg("from"),
-			Params:   params,
-			FailFast: failFast,
+			PipelineID: strArg("pipelineId"),
+			Targets:    strSliceArg("targets"),
+			From:       strSliceArg("from"),
+			Params:     params,
+			FailFast:   failFast,
 		})
 		if err != nil {
 			return "Failed to start run: " + err.Error(), true

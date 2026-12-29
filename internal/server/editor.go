@@ -67,8 +67,11 @@ func (s *Server) handleGetSchema(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(DeskCISchemaJSON)
 }
 
-func (s *Server) resolvePipelineFile(rel string) (string, error) {
-	base := s.engine.DefaultPipelinesDir()
+func (s *Server) resolvePipelineFileFor(pipelineID, rel string) (string, error) {
+	base, _, _, _, _, err := s.engine.ResolvePipelineContext(pipelineID)
+	if err != nil {
+		return "", err
+	}
 	if base == "" {
 		return "", fmt.Errorf("no pipelines directory configured")
 	}
@@ -89,19 +92,27 @@ func (s *Server) resolvePipelineFile(rel string) (string, error) {
 	return full, nil
 }
 
+func (s *Server) resolvePipelineFile(rel string) (string, error) {
+	return s.resolvePipelineFileFor("", rel)
+}
+
 func (s *Server) handleListEditorFiles(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.collectEditorFiles())
+	writeJSON(w, http.StatusOK, s.collectEditorFilesFor(r.URL.Query().Get("pipelineId")))
 }
 
 func (s *Server) collectEditorFiles() []EditorFileInfo {
-	base := s.engine.DefaultPipelinesDir()
-	if base == "" {
+	return s.collectEditorFilesFor("")
+}
+
+func (s *Server) collectEditorFilesFor(pipelineID string) []EditorFileInfo {
+	base, rootFile, _, _, _, err := s.engine.ResolvePipelineContext(pipelineID)
+	if err != nil || base == "" {
 		return []EditorFileInfo{}
 	}
 	wsAbs, _ := filepath.Abs(base)
 	rootFileAbs := ""
-	if df := s.engine.DefaultPipelineFile(); df != "" {
-		rootFileAbs, _ = filepath.Abs(df)
+	if rootFile != "" {
+		rootFileAbs, _ = filepath.Abs(rootFile)
 	}
 
 	var files []EditorFileInfo
@@ -161,7 +172,8 @@ func (s *Server) collectEditorFiles() []EditorFileInfo {
 
 func (s *Server) handleReadEditorFile(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
-	full, err := s.resolvePipelineFile(rel)
+	pID := r.URL.Query().Get("pipelineId")
+	full, err := s.resolvePipelineFileFor(pID, rel)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -180,14 +192,15 @@ func (s *Server) handleReadEditorFile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWriteEditorFile(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
+		PipelineID string `json:"pipelineId"`
+		Path       string `json:"path"`
+		Content    string `json:"content"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	full, err := s.resolvePipelineFile(body.Path)
+	full, err := s.resolvePipelineFileFor(body.PipelineID, body.Path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -216,22 +229,23 @@ func (s *Server) handleWriteEditorFile(w http.ResponseWriter, r *http.Request) {
 // for the currently open editor file, returning preview stages & jobs for DagGraph.
 func (s *Server) handleValidateDraft(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Path    string `json:"path"`
-		Content string `json:"content"`
+		PipelineID string `json:"pipelineId"`
+		Path       string `json:"path"`
+		Content    string `json:"content"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	rootFile := s.engine.DefaultPipelineFile()
-	if rootFile == "" {
+	_, rootFile, _, _, _, err := s.engine.ResolvePipelineContext(body.PipelineID)
+	if err != nil || rootFile == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"valid": false, "error": "no root deskci.yml configured"})
 		return
 	}
 
 	overrides := map[string][]byte{}
 	if body.Path != "" {
-		if full, err := s.resolvePipelineFile(body.Path); err == nil {
+		if full, err := s.resolvePipelineFileFor(body.PipelineID, body.Path); err == nil {
 			overrides[full] = []byte(body.Content)
 		}
 	}

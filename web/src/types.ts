@@ -11,6 +11,7 @@ export interface JobCounts {
 
 export interface RunRecord {
   id: string;
+  pipelineId?: string;
   buildId: number;
   buildNumber: string;
   pipelineName: string;
@@ -125,9 +126,30 @@ export interface ParameterSpec {
   values?: string[];
 }
 
+export interface PipelineRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  pipelinesDir: string;
+  pipelineFile: string;
+  workspaceDir: string;
+  variables: Record<string, string>;
+  createdAt: string;
+  updatedAt: string;
+  lastRun?: RunRecord;
+}
+
+export interface PipelinesListResponse {
+  activePipelineId: string;
+  pipelinesRoot: string;
+  pipelines: PipelineRecord[];
+}
+
 export interface PipelineMetaResponse {
   loaded: boolean;
   workspaceDir?: string;
+  pipelineRecord?: PipelineRecord;
   pipeline?: {
     name: string;
     sourceFile: string;

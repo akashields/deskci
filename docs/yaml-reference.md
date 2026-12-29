@@ -9,7 +9,8 @@
 A DeskCI pipeline is a **Directed Acyclic Graph (DAG)** of:
 `Pipeline (deskci.yml)` → `Stages` → `Jobs` → `Steps`
 
-- **Single Root Entry Point:** Always define one root `deskci.yml` (which can pull in modular `pipelines/*.yml` via `include:` and reusable job blueprints via `template:`).
+- **Single Root Entry Point per Pipeline:** Each pipeline has a root `deskci.yml` (which can pull in modular `pipelines/*.yml` via `include:` and reusable job blueprints via `template:`).
+- **Centralized `~/.deskci` Home & Multi-Pipeline Registry:** By default, DeskCI stores its SQLite database, logs, and managed pipeline YAML folders under `~/.deskci/pipelines/<slug>/`—keeping local build configs out of TFVC/Git until you choose otherwise. Register multiple pipelines (e.g., `Suite - Dev`, `Suite - Main`, `Suite - Hotfix 27.1`, or separate projects), point each at its own **Source Workspace Folder** (`C:\TFS\Dev` vs. `C:\TFS\Hotfix-27.1`), set **Pipeline Variable Overrides** (`Major`, `Minor`), and **Clone** pipelines in one click as branches drift over time.
 - **Fine-Grained Parallelism:** `dependsOn` works at **both** Stage and Job levels. If a job in Stage B declares explicit `dependsOn: [Lib_Domain]` (a job in Stage A), it starts **immediately** when `Lib_Domain` succeeds without waiting for unrelated jobs in Stage A. If a job omits `dependsOn`, it automatically waits on all jobs in its stage's upstream stages.
 - **Collision-Free Local Parallelism:** Multiple local agents share the developer's working tree (no multi-GB copying). Use `locks:` (named semaphores) to serialize any two jobs that touch the same shared `.csproj`/`.vbproj` (`bin/`/`obj/`), NuGet restore, or LocalDB.
 - **Failure Handling:** By default, independent branches continue running when one job fails, while only transitive downstream dependents are marked `skipped`. Developers fix the bug and click **Retry Failed & Downstream** without rebuilding already-passed jobs.

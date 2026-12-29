@@ -12,16 +12,24 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
-import type { DraftValidationResponse, EditorFileInfo, StorageSettings } from '../types';
+import type { DraftValidationResponse, EditorFileInfo, PipelineRecord } from '../types';
 import { DagGraph } from './DagGraph';
 import { MatrixEditor } from './MatrixEditor';
 import { SnippetAssistant } from './SnippetAssistant';
 
 interface PipelineEditorProps {
+  pipelineId?: string;
+  activePipeline?: PipelineRecord | null;
+  onEditPipeline?: () => void;
   onSaved?: (msg: string) => void;
 }
 
-export const PipelineEditor: React.FC<PipelineEditorProps> = ({ onSaved }) => {
+export const PipelineEditor: React.FC<PipelineEditorProps> = ({
+  pipelineId,
+  activePipeline,
+  onEditPipeline,
+  onSaved,
+}) => {
   const [files, setFiles] = useState<EditorFileInfo[]>([]);
   const [activePath, setActivePath] = useState<string>('');
   const [savedContent, setSavedContent] = useState<string>('');
@@ -33,30 +41,21 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({ onSaved }) => {
   const [selectedPreviewJob, setSelectedPreviewJob] = useState<string | null>(null);
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('pipelines/new-module.yml');
-  const [settings, setSettings] = useState<StorageSettings | null>(null);
-  const [editingPaths, setEditingPaths] = useState(false);
-  const [pipelinesDirInput, setPipelinesDirInput] = useState('');
-  const [workspaceDirInput, setWorkspaceDirInput] = useState('');
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const isDirty = content !== savedContent;
   const hasMatrix = content.includes('matrix:');
 
   const loadFiles = useCallback(async () => {
-    const [list, cfg] = await Promise.all([
-      api.listEditorFiles(),
-      api.getSettings().catch(() => null),
-    ]);
+    const list = await api.listEditorFiles(pipelineId);
     setFiles(list);
-    if (cfg) {
-      setSettings(cfg);
-      setPipelinesDirInput(cfg.pipelinesDir);
-      setWorkspaceDirInput(cfg.workspaceDir);
-    }
     setActivePath((curr) => (curr && list.some((f) => f.path === curr) ? curr : list[0]?.path || ''));
-  }, []);
+  }, [pipelineId]);
 
   useEffect(() => {
+    setActivePath('');
+    setContent('');
+    setSavedContent('');
     loadFiles().catch(console.error);
   }, [loadFiles]);
 
@@ -64,34 +63,34 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({ onSaved }) => {
   useEffect(() => {
     if (!activePath) return;
     api
-      .readEditorFile(activePath)
+      .readEditorFile(activePath, pipelineId)
       .then((res) => {
         setContent(res.content);
         setSavedContent(res.content);
         setMode(res.hasMatrix ? 'matrix' : 'yaml');
       })
       .catch(console.error);
-  }, [activePath]);
+  }, [activePath, pipelineId]);
 
   // Live debounced validation against the full multi-file pipeline!
   useEffect(() => {
     if (!activePath) return;
     const timer = setTimeout(() => {
       api
-        .validateDraft(activePath, content)
+        .validateDraft(activePath, content, pipelineId)
         .then(setValidation)
         .catch((err) =>
           setValidation({ valid: false, error: err instanceof Error ? err.message : String(err) })
         );
     }, 280);
     return () => clearTimeout(timer);
-  }, [activePath, content]);
+  }, [activePath, content, pipelineId]);
 
   const handleSave = useCallback(async () => {
     if (!activePath || saving) return;
     setSaving(true);
     try {
-      await api.writeEditorFile(activePath, content);
+      await api.writeEditorFile(activePath, content, pipelineId);
       setSavedContent(content);
       await loadFiles();
       onSaved?.(`Saved ${activePath}`);
@@ -100,7 +99,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({ onSaved }) => {
     } finally {
       setSaving(false);
     }
-  }, [activePath, content, saving, loadFiles, onSaved]);
+  }, [activePath, content, saving, pipelineId, loadFiles, onSaved]);
 
   // Ctrl+S / Cmd+S shortcut
   useEffect(() => {
@@ -150,30 +149,11 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({ onSaved }) => {
     const starter = p.includes('template')
       ? `job: "\${{ parameters.name }}"\ndisplayName: "\${{ parameters.name }}"\ndependsOn: "\${{ parameters.dependsOn }}"\nsteps:\n  - name: Build\n    pwsh: Write-Host "Building \${{ parameters.name }}"\n`
       : `stages:\n  - stage: NewStage\n    displayName: New Stage\n    jobs:\n      - job: NewJob\n        steps:\n          - name: Build\n            pwsh: Write-Host "Running NewJob"\n`;
-    await api.writeEditorFile(p, starter);
+    await api.writeEditorFile(p, starter, pipelineId);
     setCreatingFile(false);
     await loadFiles();
     setActivePath(p);
     onSaved?.(`Created ${p}`);
-  };
-
-  const handleSavePaths = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const updated = await api.updateSettings({
-        pipelinesDir: pipelinesDirInput.trim(),
-        workspaceDir: workspaceDirInput.trim(),
-      });
-      setSettings(updated);
-      setEditingPaths(false);
-      setActivePath('');
-      setContent('');
-      setSavedContent('');
-      await loadFiles();
-      onSaved?.(`Updated pipeline storage to ${updated.pipelinesDir}`);
-    } catch (err) {
-      onSaved?.(`Path update failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
   };
 
   const lineCount = useMemo(() => content.split('\n').length, [content]);
@@ -187,13 +167,15 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({ onSaved }) => {
         <div className="sidebar-head">
           <span>Pipeline Files</span>
           <div style={{ display: 'flex', gap: 4 }}>
-            <button
-              className="icon-btn"
-              title="Configure pipeline storage & workspace folders"
-              onClick={() => setEditingPaths((v) => !v)}
-            >
-              <FolderCog size={14} />
-            </button>
+            {onEditPipeline && (
+              <button
+                className="icon-btn"
+                title="Edit pipeline source code path & variable overrides"
+                onClick={onEditPipeline}
+              >
+                <FolderCog size={14} />
+              </button>
+            )}
             <button
               className="icon-btn"
               title="Create new YAML file"
@@ -204,37 +186,17 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({ onSaved }) => {
           </div>
         </div>
 
-        {editingPaths && (
-          <form className="paths-form" onSubmit={handleSavePaths}>
-            <label>Pipelines Storage Folder</label>
-            <input
-              type="text"
-              value={pipelinesDirInput}
-              onChange={(e) => setPipelinesDirInput(e.target.value)}
-              placeholder="C:\Users\alex\deskci-pipelines"
-            />
-            <label>Source Workspace Folder</label>
-            <input
-              type="text"
-              value={workspaceDirInput}
-              onChange={(e) => setWorkspaceDirInput(e.target.value)}
-              placeholder="C:\TFS\Main"
-            />
-            <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
-              <button type="button" className="btn-ghost small" onClick={() => setEditingPaths(false)}>
-                Cancel
-              </button>
-              <button type="submit" className="btn-primary small">
-                Apply
-              </button>
+        {activePipeline && (
+          <div
+            className="storage-path-strip"
+            title={`YAML Folder: ${activePipeline.pipelinesDir}\nSource Workspace: ${activePipeline.workspaceDir}`}
+          >
+            <div>
+              <span className="muted">Src:</span> <code>{activePipeline.workspaceDir}</code>
             </div>
-          </form>
-        )}
-
-        {settings && !editingPaths && (
-          <div className="storage-path-strip" title={`Pipelines: ${settings.pipelinesDir}\nWorkspace: ${settings.workspaceDir}`}>
-            <span className="muted">Storage:</span>{' '}
-            <code>{settings.pipelinesDir}</code>
+            <div>
+              <span className="muted">YML:</span> <code>{activePipeline.pipelinesDir}</code>
+            </div>
           </div>
         )}
 

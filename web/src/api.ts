@@ -7,6 +7,8 @@ import type {
   LockSnapshot,
   LogEntry,
   PipelineMetaResponse,
+  PipelineRecord,
+  PipelinesListResponse,
   RunDetailResponse,
   RunRecord,
   StorageSettings,
@@ -28,10 +30,70 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  getPipeline: () => jsonFetch<PipelineMetaResponse>('/api/pipeline'),
-  listRuns: () => jsonFetch<RunRecord[]>('/api/runs'),
+  listPipelines: () => jsonFetch<PipelinesListResponse>('/api/pipelines'),
+  createPipeline: (payload: {
+    name: string;
+    description?: string;
+    workspaceDir: string;
+    pipelinesDir?: string;
+    variables?: Record<string, string>;
+  }) =>
+    jsonFetch<PipelineRecord>('/api/pipelines', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  selectPipeline: (id: string) =>
+    jsonFetch<PipelineRecord>(`/api/pipelines/${encodeURIComponent(id)}/select`, {
+      method: 'POST',
+    }),
+  updatePipeline: (
+    id: string,
+    payload: {
+      name?: string;
+      description?: string;
+      workspaceDir?: string;
+      pipelinesDir?: string;
+      pipelineFile?: string;
+      variables?: Record<string, string>;
+    }
+  ) =>
+    jsonFetch<PipelineRecord>(`/api/pipelines/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  clonePipeline: (
+    id: string,
+    payload: {
+      name: string;
+      description?: string;
+      workspaceDir: string;
+      copyYamlFiles: boolean;
+      variables?: Record<string, string>;
+    }
+  ) =>
+    jsonFetch<PipelineRecord>(`/api/pipelines/${encodeURIComponent(id)}/clone`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+  deletePipeline: (id: string, deleteFiles = false) =>
+    jsonFetch<{ deleted: boolean }>(`/api/pipelines/${encodeURIComponent(id)}?deleteFiles=${deleteFiles}`, {
+      method: 'DELETE',
+    }),
+
+  getPipeline: (pipelineId?: string) =>
+    jsonFetch<PipelineMetaResponse>(
+      `/api/pipeline${pipelineId ? `?pipelineId=${encodeURIComponent(pipelineId)}` : ''}`
+    ),
+  listRuns: (pipelineId?: string) =>
+    jsonFetch<RunRecord[]>(
+      `/api/runs${pipelineId ? `?pipelineId=${encodeURIComponent(pipelineId)}` : ''}`
+    ),
   getRun: (id: string) => jsonFetch<RunDetailResponse>(`/api/runs/${id}`),
   startRun: (payload: {
+    pipelineId?: string;
     params?: Record<string, unknown>;
     targets?: string[];
     from?: string[];
@@ -74,22 +136,27 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  listEditorFiles: () => jsonFetch<EditorFileInfo[]>('/api/editor/files'),
-  readEditorFile: (path: string) =>
-    jsonFetch<{ path: string; content: string; hasMatrix: boolean }>(
-      `/api/editor/file?path=${encodeURIComponent(path)}`
+  listEditorFiles: (pipelineId?: string) =>
+    jsonFetch<EditorFileInfo[]>(
+      `/api/editor/files${pipelineId ? `?pipelineId=${encodeURIComponent(pipelineId)}` : ''}`
     ),
-  writeEditorFile: (path: string, content: string) =>
+  readEditorFile: (path: string, pipelineId?: string) =>
+    jsonFetch<{ path: string; content: string; hasMatrix: boolean }>(
+      `/api/editor/file?path=${encodeURIComponent(path)}${
+        pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''
+      }`
+    ),
+  writeEditorFile: (path: string, content: string, pipelineId?: string) =>
     jsonFetch<{ saved: boolean; path: string; hasMatrix: boolean }>('/api/editor/file', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path, content }),
+      body: JSON.stringify({ pipelineId, path, content }),
     }),
-  validateDraft: (path: string, content: string) =>
+  validateDraft: (path: string, content: string, pipelineId?: string) =>
     jsonFetch<DraftValidationResponse>('/api/editor/validate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path, content }),
+      body: JSON.stringify({ pipelineId, path, content }),
     }),
 };
 

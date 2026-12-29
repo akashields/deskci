@@ -24,12 +24,14 @@ type AgentSender interface {
 }
 
 type StartRunRequest struct {
-	PipelineFile string         `json:"pipelineFile"`
-	WorkspaceDir string         `json:"workspaceDir"`
-	Params       map[string]any `json:"params"`
-	Targets      []string       `json:"targets"`
-	From         []string       `json:"from"`
-	FailFast     bool           `json:"failFast"`
+	PipelineID   string            `json:"pipelineId,omitempty"`
+	PipelineFile string            `json:"pipelineFile,omitempty"`
+	WorkspaceDir string            `json:"workspaceDir,omitempty"`
+	Params       map[string]any    `json:"params,omitempty"`
+	Variables    map[string]string `json:"variables,omitempty"`
+	Targets      []string          `json:"targets,omitempty"`
+	From         []string          `json:"from,omitempty"`
+	FailFast     bool              `json:"failFast,omitempty"`
 }
 
 type LockSnapshot struct {
@@ -127,6 +129,66 @@ func (e *Engine) DefaultWorkspaceDir() string {
 	return e.defaultWS
 }
 
+// PipelinesStorageRoot returns the central directory under which managed pipelines
+// store their YAML folders (defaults to <dataDir>/pipelines, e.g. ~/.deskci/pipelines).
+func (e *Engine) PipelinesStorageRoot() string {
+	if custom, _ := e.store.GetSetting("pipelines_root"); strings.TrimSpace(custom) != "" {
+		return strings.TrimSpace(custom)
+	}
+	return filepath.Join(e.store.DataDir(), "pipelines")
+}
+
+// ActivePipelineID returns the currently selected pipeline ID (if any).
+func (e *Engine) ActivePipelineID() string {
+	if id, _ := e.store.GetSetting("active_pipeline_id"); id != "" {
+		if _, err := e.store.GetPipelineRecord(id); err == nil {
+			return id
+		}
+	}
+	if list, err := e.store.ListPipelineRecords(); err == nil && len(list) > 0 {
+		return list[0].ID
+	}
+	return ""
+}
+
+// SelectPipeline switches the active default pipeline to a registered pipeline record.
+func (e *Engine) SelectPipeline(idOrSlug string) (*store.PipelineRecord, error) {
+	rec, err := e.store.GetPipelineRecord(idOrSlug)
+	if err != nil {
+		return nil, fmt.Errorf("pipeline %q not found", idOrSlug)
+	}
+	pFile := rec.PipelineFile
+	if !filepath.IsAbs(pFile) {
+		pFile = filepath.Join(rec.PipelinesDir, pFile)
+	}
+	_ = e.store.SetSetting("active_pipeline_id", rec.ID)
+	_ = e.UpdatePaths(rec.PipelinesDir, pFile, rec.WorkspaceDir, false)
+	return rec, nil
+}
+
+// ResolvePipelineContext resolves (pipelinesDir, pipelineFile, workspaceDir, varOverrides, pipelineRec)
+// for a given pipelineID (or falls back to the active registered pipeline / engine defaults).
+func (e *Engine) ResolvePipelineContext(pipelineID string) (string, string, string, map[string]string, *store.PipelineRecord, error) {
+	targetID := strings.TrimSpace(pipelineID)
+	if targetID == "" {
+		targetID = e.ActivePipelineID()
+	}
+	if targetID != "" {
+		rec, err := e.store.GetPipelineRecord(targetID)
+		if err != nil {
+			if strings.TrimSpace(pipelineID) != "" {
+				return "", "", "", nil, nil, fmt.Errorf("pipeline %q not found", pipelineID)
+			}
+		} else {
+			pf := rec.PipelineFile
+			if !filepath.IsAbs(pf) {
+				pf = filepath.Join(rec.PipelinesDir, pf)
+			}
+			return rec.PipelinesDir, pf, rec.WorkspaceDir, rec.Variables, rec, nil
+		}
+	}
+	return e.DefaultPipelinesDir(), e.DefaultPipelineFile(), e.DefaultWorkspaceDir(), nil, nil, nil
+}
 // UpdatePaths updates the configured pipeline storage dir, root pipeline file, and/or
 // source workspace dir at runtime and persists them in SQLite when persist=true.
 func (e *Engine) UpdatePaths(pipelinesDir, pipelineFile, workspaceDir string, persist bool) error {
@@ -218,9 +280,14 @@ func (e *Engine) broadcast(evt protocol.UIEvent) {
 
 // StartRun loads the pipeline YAML, allocates a build number, persists state, and begins dispatching.
 func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
+	_, ctxFile, ctxWS, regVars, regRec, err := e.ResolvePipelineContext(req.PipelineID)
+	if err != nil {
+		return nil, err
+	}
+
 	pFile := req.PipelineFile
 	if pFile == "" {
-		pFile = e.DefaultPipelineFile()
+		pFile = ctxFile
 	}
 	if pFile == "" {
 		return nil, fmt.Errorf("no pipeline file specified")
@@ -232,7 +299,7 @@ func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 
 	wsDir := req.WorkspaceDir
 	if wsDir == "" {
-		wsDir = e.DefaultWorkspaceDir()
+		wsDir = ctxWS
 	}
 	if wsDir == "" {
 		wsDir = filepath.Dir(absFile)
@@ -242,6 +309,24 @@ func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 	p, err := pipeline.Load(absFile, req.Params)
 	if err != nil {
 		return nil, err
+	}
+
+	// Merge registered pipeline variable overrides + per-run variable overrides onto YAML variables
+	// BEFORE formatting BuildNumber so Major/Minor overrides per branch/hotfix take effect!
+	if p.Variables == nil {
+		p.Variables = map[string]string{}
+	}
+	for k, v := range regVars {
+		p.Variables[k] = v
+	}
+	for k, v := range req.Variables {
+		p.Variables[k] = v
+	}
+	pipelineDisplayName := p.Name
+	pipelineID := ""
+	if regRec != nil {
+		pipelineID = regRec.ID
+		pipelineDisplayName = regRec.Name
 	}
 
 	// Determine target / from inclusion set
@@ -315,9 +400,10 @@ func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 
 	runRec := &store.RunRecord{
 		ID:           runID,
+		PipelineID:   pipelineID,
 		BuildID:      buildID,
 		BuildNumber:  buildNumber,
-		PipelineName: p.Name,
+		PipelineName: pipelineDisplayName,
 		PipelineFile: absFile,
 		WorkspaceDir: wsDir,
 		ArtifactsDir: artifactsDir,

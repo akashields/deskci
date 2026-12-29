@@ -67,7 +67,7 @@ func newUpCmd() *cobra.Command {
 			}
 			file, pipelinesDir, workspace = resolveStartupPaths(file, pipelinesDir, workspace)
 			if dataDir == "" {
-				dataDir = filepath.Join(workspace, ".deskci")
+				dataDir = defaultDeskCIHome()
 			}
 
 			st, err := store.Open(dataDir)
@@ -84,6 +84,7 @@ func newUpCmd() *cobra.Command {
 			if pipelinesDir != "" {
 				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
 			}
+			server.AutoRegisterStartupPipeline(st, eng, file, workspace)
 			srv := server.New(st, eng)
 
 			httpSrv := &http.Server{
@@ -136,7 +137,7 @@ func newUpCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to deskci.yml pipeline file")
 	cmd.Flags().StringVar(&pipelinesDir, "pipelines-dir", "", "Directory storing pipeline YAML files (default: directory of --file or workspace; env: DESKCI_PIPELINES_DIR)")
 	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Source code workspace root directory")
-	cmd.Flags().StringVar(&dataDir, "data", "", "Data directory for SQLite DB & logs (default <workspace>/.deskci)")
+	cmd.Flags().StringVar(&dataDir, "data", "", "Central DeskCI home directory for SQLite DB, managed pipelines & logs (default ~/.deskci; env: DESKCI_HOME)")
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:5050", "HTTP listen address (use 0.0.0.0:5050 for LAN agents)")
 	cmd.Flags().IntVar(&workers, "workers", 4, "Number of concurrent local worker slots")
 	cmd.Flags().StringSliceVar(&tags, "tags", nil, "Additional capability tags for the local worker")
@@ -157,7 +158,7 @@ func newServerCmd() *cobra.Command {
 			}
 			file, pipelinesDir, workspace = resolveStartupPaths(file, pipelinesDir, workspace)
 			if dataDir == "" {
-				dataDir = filepath.Join(workspace, ".deskci")
+				dataDir = defaultDeskCIHome()
 			}
 
 			st, err := store.Open(dataDir)
@@ -173,6 +174,7 @@ func newServerCmd() *cobra.Command {
 			if pipelinesDir != "" {
 				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
 			}
+			server.AutoRegisterStartupPipeline(st, eng, file, workspace)
 			srv := server.New(st, eng)
 
 			httpSrv := &http.Server{Addr: listen, Handler: srv.Handler()}
@@ -445,6 +447,18 @@ func applySavedPathSettings(cmd *cobra.Command, st *store.Store, file, pipelines
 		}
 	}
 	return file, pipelinesDir, workspace
+}
+
+func defaultDeskCIHome() string {
+	if env := strings.TrimSpace(os.Getenv("DESKCI_HOME")); env != "" {
+		abs, _ := filepath.Abs(env)
+		return abs
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		return filepath.Join(home, ".deskci")
+	}
+	wd, _ := os.Getwd()
+	return filepath.Join(wd, ".deskci")
 }
 
 func resolveDefaultPipeline(file string) string {

@@ -70,6 +70,7 @@ func (s *Server) registerRoutes() {
 	s.registerDocsRoutes()
 	s.registerMCPRoutes()
 	s.registerSettingsRoutes()
+	s.registerPipelineRegistryRoutes()
 
 	// Serve embedded React SPA on all non-/api paths
 	uiFS, err := embeddedUI()
@@ -112,9 +113,19 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetPipeline(w http.ResponseWriter, r *http.Request) {
+	pID := r.URL.Query().Get("pipelineId")
 	file := r.URL.Query().Get("file")
+	var regRec *store.PipelineRecord
+	wsDir := s.engine.DefaultWorkspaceDir()
 	if file == "" {
-		file = s.engine.DefaultPipelineFile()
+		_, ctxFile, ctxWS, _, rec, err := s.engine.ResolvePipelineContext(pID)
+		if err != nil {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		file = ctxFile
+		wsDir = ctxWS
+		regRec = rec
 	}
 	if file == "" {
 		writeJSON(w, http.StatusOK, map[string]any{"loaded": false})
@@ -125,10 +136,20 @@ func (s *Server) handleGetPipeline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if regRec != nil {
+		p.Name = regRec.Name
+		for k, v := range regRec.Variables {
+			if p.Variables == nil {
+				p.Variables = map[string]string{}
+			}
+			p.Variables[k] = v
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"loaded":       true,
-		"pipeline":     p,
-		"workspaceDir": s.engine.DefaultWorkspaceDir(),
+		"loaded":         true,
+		"pipeline":       p,
+		"pipelineRecord": regRec,
+		"workspaceDir":   wsDir,
 	})
 }
 
@@ -153,7 +174,8 @@ func (s *Server) handleValidatePipeline(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
-	runs, err := s.store.ListRuns(100)
+	pID := r.URL.Query().Get("pipelineId")
+	runs, err := s.store.ListRunsByPipeline(pID, 100)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

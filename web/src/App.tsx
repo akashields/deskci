@@ -2,11 +2,15 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   BookOpen,
+  Copy,
   FileCode2,
+  FolderGit2,
   GitBranch,
   BarChart3,
   Package,
+  Pencil,
   Play,
+  Plus,
   RotateCcw,
   Square,
   Server,
@@ -22,6 +26,7 @@ import type {
   LockSnapshot,
   LogEntry,
   PipelineMetaResponse,
+  PipelineRecord,
   RunDetailResponse,
   RunRecord,
   StepRunRecord,
@@ -34,11 +39,18 @@ import { RunLauncherModal } from './components/RunLauncherModal';
 import { PipelineEditor } from './components/PipelineEditor';
 import { DocsPortal } from './components/DocsPortal';
 import { SettingsPage } from './components/SettingsPage';
+import { PipelineModal, type PipelineModalMode } from './components/PipelineModal';
 
 export default function App() {
   const [nav, setNav] = useState<'runs' | 'editor' | 'agents' | 'docs' | 'settings'>('runs');
   const [subTab, setSubTab] = useState<'dag' | 'gantt' | 'artifacts'>('dag');
   const [connected, setConnected] = useState(false);
+
+  const [pipelines, setPipelines] = useState<PipelineRecord[]>([]);
+  const [activePipelineId, setActivePipelineId] = useState<string>('');
+  const [pipelinesRoot, setPipelinesRoot] = useState<string>('');
+  const [runScope, setRunScope] = useState<'current' | 'all'>('current');
+  const [pipelineModalMode, setPipelineModalMode] = useState<PipelineModalMode | null>(null);
 
   const [pipelineMeta, setPipelineMeta] = useState<PipelineMetaResponse | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
@@ -57,10 +69,16 @@ export default function App() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (overridePid?: string) => {
     try {
+      const pList = await api.listPipelines();
+      setPipelines(pList.pipelines);
+      setPipelinesRoot(pList.pipelinesRoot);
+      const pid = overridePid ?? pList.activePipelineId ?? pList.pipelines[0]?.id ?? '';
+      setActivePipelineId(pid);
+
       const [meta, rList, agList, lkList] = await Promise.all([
-        api.getPipeline().catch(() => null),
+        api.getPipeline(pid || undefined).catch(() => null),
         api.listRuns(),
         api.listAgents(),
         api.listLocks(),
@@ -69,7 +87,10 @@ export default function App() {
       setRuns(rList);
       setAgents(agList);
       setLocks(lkList);
-      setSelectedRunId((curr) => curr || (rList[0]?.id ?? null));
+      const scoped = pid ? rList.filter((r) => !r.pipelineId || r.pipelineId === pid) : rList;
+      setSelectedRunId((curr) =>
+        curr && scoped.some((r) => r.id === curr) ? curr : (scoped[0]?.id ?? null)
+      );
     } catch (e) {
       console.error(e);
     }
@@ -78,6 +99,16 @@ export default function App() {
   useEffect(() => {
     refreshAll();
   }, [refreshAll]);
+
+  const handleSelectPipeline = async (id: string) => {
+    setActivePipelineId(id);
+    setSelectedJobId(null);
+    await api.selectPipeline(id).catch(() => {});
+    const meta = await api.getPipeline(id).catch(() => null);
+    if (meta) setPipelineMeta(meta);
+    const scoped = runs.filter((r) => !r.pipelineId || r.pipelineId === id);
+    setSelectedRunId(scoped[0]?.id ?? null);
+  };
 
   // Load selected run detail
   useEffect(() => {
@@ -197,7 +228,10 @@ export default function App() {
     from: string[];
     failFast: boolean;
   }) => {
-    const run = await api.startRun(payload);
+    const run = await api.startRun({
+      pipelineId: activePipelineId || undefined,
+      ...payload,
+    });
     setSelectedRunId(run.id);
     setNav('runs');
     setSubTab('dag');
@@ -234,6 +268,12 @@ export default function App() {
     }
   };
 
+  const activePipeline = pipelines.find((p) => p.id === activePipelineId) || null;
+  const visibleRuns =
+    runScope === 'all' || !activePipelineId
+      ? runs
+      : runs.filter((r) => !r.pipelineId || r.pipelineId === activePipelineId);
+
   const run = runDetail?.run;
   const canRetry =
     run &&
@@ -246,7 +286,50 @@ export default function App() {
         <div className="brand">
           <Hammer size={20} className="brand-icon" />
           <span className="brand-name">DESKCI</span>
-          <span className="brand-sub">{pipelineMeta?.pipeline?.name || 'Local Build Runner'}</span>
+
+          <div className="pipeline-switcher">
+            <select
+              className="pipeline-select"
+              value={activePipelineId}
+              onChange={(e) => handleSelectPipeline(e.target.value)}
+              title="Switch active pipeline / branch"
+            >
+              {pipelines.length === 0 ? (
+                <option value="">No pipelines registered</option>
+              ) : (
+                pipelines.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))
+              )}
+            </select>
+            {activePipeline && (
+              <>
+                <button
+                  className="icon-btn"
+                  title="Edit pipeline source path & variable overrides"
+                  onClick={() => setPipelineModalMode('edit')}
+                >
+                  <Pencil size={13} />
+                </button>
+                <button
+                  className="icon-btn"
+                  title="Clone pipeline (e.g. for a Hotfix or Release branch)"
+                  onClick={() => setPipelineModalMode('clone')}
+                >
+                  <Copy size={13} />
+                </button>
+              </>
+            )}
+            <button
+              className="icon-btn accent"
+              title="Create new pipeline for another project or branch"
+              onClick={() => setPipelineModalMode('create')}
+            >
+              <Plus size={15} />
+            </button>
+          </div>
         </div>
 
         <nav className="top-nav">
@@ -317,9 +400,12 @@ export default function App() {
       ) : nav === 'editor' ? (
         <main className="editor-main">
           <PipelineEditor
+            pipelineId={activePipelineId || undefined}
+            activePipeline={activePipeline}
+            onEditPipeline={activePipeline ? () => setPipelineModalMode('edit') : undefined}
             onSaved={(msg) => {
               notify(msg);
-              api.getPipeline().then(setPipelineMeta).catch(() => {});
+              api.getPipeline(activePipelineId || undefined).then(setPipelineMeta).catch(() => {});
             }}
           />
         </main>
@@ -329,15 +415,46 @@ export default function App() {
           <aside className="runs-sidebar">
             <div className="sidebar-head">
               <span>Build Runs</span>
-              <span className="muted">{runs.length}</span>
+              <div className="scope-toggle">
+                <button
+                  className={runScope === 'current' ? 'active' : ''}
+                  onClick={() => setRunScope('current')}
+                >
+                  Current
+                </button>
+                <button
+                  className={runScope === 'all' ? 'active' : ''}
+                  onClick={() => setRunScope('all')}
+                >
+                  All ({runs.length})
+                </button>
+              </div>
             </div>
+            {activePipeline && (
+              <div className="pipeline-context-bar" title={`Workspace: ${activePipeline.workspaceDir}`}>
+                <div className="ctx-ws">
+                  <FolderGit2 size={12} />
+                  <code>{activePipeline.workspaceDir}</code>
+                </div>
+                {Object.keys(activePipeline.variables || {}).length > 0 && (
+                  <div className="ctx-vars">
+                    {Object.entries(activePipeline.variables).map(([k, v]) => (
+                      <span key={k} className="meta-chip">
+                        {k}={v}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <div className="runs-list">
-              {runs.length === 0 ? (
+              {visibleRuns.length === 0 ? (
                 <div className="empty-sidebar">
-                  No builds yet. Click <strong>Run Pipeline</strong> to start.
+                  No builds for <strong>{activePipeline?.name || 'this pipeline'}</strong> yet. Click{' '}
+                  <strong>Run Pipeline</strong> to start.
                 </div>
               ) : (
-                runs.map((r) => (
+                visibleRuns.map((r) => (
                   <button
                     key={r.id}
                     className={`run-item ${selectedRunId === r.id ? 'active' : ''}`}
@@ -352,10 +469,10 @@ export default function App() {
                       <span className="run-dur">{formatDuration(r.startedAt, r.finishedAt)}</span>
                     </div>
                     <div className="run-item-sub">
-                      <span>#{r.buildId}</span>
+                      <span>#{r.buildId}{runScope === 'all' ? ` • ${r.pipelineName}` : ''}</span>
                       <span>
-                        {r.jobCounts.succeeded}/{r.jobCounts.total} passed
-                        {r.jobCounts.failed > 0 ? ` • ${r.jobCounts.failed} failed` : ''}
+                        {r.jobCounts.succeeded}/{r.jobCounts.total}
+                        {r.jobCounts.failed > 0 ? ` • ${r.jobCounts.failed} err` : ''}
                       </span>
                     </div>
                   </button>
@@ -519,6 +636,19 @@ export default function App() {
           meta={pipelineMeta}
           onClose={() => setShowLauncher(false)}
           onLaunch={handleLaunchRun}
+        />
+      )}
+
+      {pipelineModalMode && (
+        <PipelineModal
+          mode={pipelineModalMode}
+          source={pipelineModalMode === 'create' ? null : activePipeline}
+          pipelinesRoot={pipelinesRoot}
+          onClose={() => setPipelineModalMode(null)}
+          onSaved={(rec, msg) => {
+            notify(msg);
+            refreshAll(rec?.id);
+          }}
         />
       )}
     </div>

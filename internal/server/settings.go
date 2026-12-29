@@ -33,9 +33,10 @@ type SettingItem struct {
 
 // editableSettingKeys maps UI setting keys to their persisted SQLite keys.
 var editableSettingKeys = map[string]string{
-	"pipelinesDir": "pipelines_dir",
-	"pipelineFile": "pipeline_file",
-	"workspaceDir": "workspace_dir",
+	"pipelinesRoot": "pipelines_root",
+	"pipelinesDir":  "pipelines_dir",
+	"pipelineFile":  "pipeline_file",
+	"workspaceDir":  "workspace_dir",
 }
 
 func (s *Server) registerSettingsRoutes() {
@@ -60,8 +61,19 @@ func (s *Server) buildSettingItems() []SettingItem {
 	const runtimeGroup = "Server & Runtime"
 	return []SettingItem{
 		{
+			Key:         "pipelinesRoot",
+			Label:       "Central Pipelines Storage Root",
+			Description: "Parent folder where newly created and cloned pipelines store their YAML configurations automatically (defaults to ~/.deskci/pipelines). Individual pipeline source workspaces and overrides are configured per pipeline.",
+			Group:       storageGroup,
+			Type:        "path",
+			Value:       s.engine.PipelinesStorageRoot(),
+			Editable:    true,
+			Source:      s.settingSource("pipelinesRoot"),
+			Placeholder: `C:\Users\you\.deskci\pipelines`,
+		},
+		{
 			Key:         "pipelinesDir",
-			Label:       "Pipelines Storage Folder",
+			Label:       "Active Pipeline YAML Folder",
 			Description: "Where deskci.yml, pipelines/*.yml, and templates/*.yml are stored. The Editor, Docs, and MCP file tools read and write here. Can live outside your TFVC/Git source tree.",
 			Group:       storageGroup,
 			Type:        "path",
@@ -181,9 +193,18 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	pRoot := strings.TrimSpace(body.Values["pipelinesRoot"])
 	pDir := strings.TrimSpace(body.Values["pipelinesDir"])
 	pFile := strings.TrimSpace(body.Values["pipelineFile"])
 	ws := strings.TrimSpace(body.Values["workspaceDir"])
+
+	if pRoot != "" {
+		if err := os.MkdirAll(pRoot, 0o755); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("cannot create central pipelines root: %v", err))
+			return
+		}
+		_ = s.store.SetSetting("pipelines_root", pRoot)
+	}
 
 	if pDir != "" {
 		if err := os.MkdirAll(pDir, 0o755); err != nil {
