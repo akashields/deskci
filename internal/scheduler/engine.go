@@ -3,6 +3,7 @@ package scheduler
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -1081,6 +1082,18 @@ func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[
 	}
 	vars["DeskCI.JobId"] = spec.ID
 	vars["DeskCI.StageId"] = spec.StageID
+	// Inject configured external CLI paths (empty = auto-detect on agent PATH)
+	for settingKey, envVar := range map[string]string{
+		"docker_exe":  "DESKCI_DOCKER_EXE",
+		"helm_exe":    "DESKCI_HELM_EXE",
+		"kubectl_exe": "DESKCI_KUBECTL_EXE",
+	} {
+		if v, _ := e.store.GetSetting(settingKey); strings.TrimSpace(v) != "" {
+			vars[envVar] = strings.TrimSpace(v)
+		} else if env := strings.TrimSpace(os.Getenv(envVar)); env != "" {
+			vars[envVar] = env
+		}
+	}
 	// Upstream job output variables (accessible as $(UpstreamJob.VarName))
 	for _, depID := range spec.DependsOn {
 		if dep, ok := ar.jobs[depID]; ok {

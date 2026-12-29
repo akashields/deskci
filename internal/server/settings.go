@@ -39,6 +39,9 @@ var editableSettingKeys = map[string]string{
 	"pipelineFile":  "pipeline_file",
 	"workspaceDir":  "workspace_dir",
 	"gitExe":        "git_exe",
+	"dockerExe":     "docker_exe",
+	"helmExe":       "helm_exe",
+	"kubectlExe":    "kubectl_exe",
 }
 
 func (s *Server) registerSettingsRoutes() {
@@ -61,7 +64,19 @@ func (s *Server) settingSource(key string) string {
 func (s *Server) buildSettingItems() []SettingItem {
 	const storageGroup = "Pipeline Storage & Workspace"
 	const gitGroup = "Source Control (Git Revision History)"
+	const toolsGroup = "Containers & Kubernetes Tools"
 	const runtimeGroup = "Server & Runtime"
+
+	getToolSetting := func(dbKey, envVar string) string {
+		v, _ := s.store.GetSetting(dbKey)
+		if v == "" {
+			v = os.Getenv(envVar)
+		}
+		return v
+	}
+	dockerCfg := getToolSetting("docker_exe", "DESKCI_DOCKER_EXE")
+	helmCfg := getToolSetting("helm_exe", "DESKCI_HELM_EXE")
+	kubectlCfg := getToolSetting("kubectl_exe", "DESKCI_KUBECTL_EXE")
 
 	configuredGit, _ := s.store.GetSetting("git_exe")
 	if configuredGit == "" {
@@ -142,6 +157,42 @@ func (s *Server) buildSettingItems() []SettingItem {
 			Type:        "string",
 			Value:       gitStatusVal,
 			Source:      "runtime",
+		},
+		{
+			Key:         "dockerExe",
+			Label:       "Docker Executable Path",
+			Description: "Optional path to docker.exe / docker. Leave blank to auto-detect from PATH. Steps with wslDistro invoke docker inside WSL directly.",
+			Group:       toolsGroup,
+			Type:        "path",
+			Value:       dockerCfg,
+			Editable:    true,
+			Source:      s.settingSource("dockerExe"),
+			EnvVar:      "DESKCI_DOCKER_EXE",
+			Placeholder: `Auto-detect from PATH (or e.g. C:\Program Files\Docker\Docker\resources\bin\docker.exe)`,
+		},
+		{
+			Key:         "helmExe",
+			Label:       "Helm Executable Path",
+			Description: "Optional path to helm.exe / helm. Leave blank to auto-detect from PATH. Uses your local ~/.kube/config for auth.",
+			Group:       toolsGroup,
+			Type:        "path",
+			Value:       helmCfg,
+			Editable:    true,
+			Source:      s.settingSource("helmExe"),
+			EnvVar:      "DESKCI_HELM_EXE",
+			Placeholder: `Auto-detect from PATH (or e.g. C:\tools\helm.exe)`,
+		},
+		{
+			Key:         "kubectlExe",
+			Label:       "kubectl Executable Path",
+			Description: "Optional path to kubectl.exe / kubectl. Leave blank to auto-detect from PATH. Uses your local ~/.kube/config for auth.",
+			Group:       toolsGroup,
+			Type:        "path",
+			Value:       kubectlCfg,
+			Editable:    true,
+			Source:      s.settingSource("kubectlExe"),
+			EnvVar:      "DESKCI_KUBECTL_EXE",
+			Placeholder: `Auto-detect from PATH (or e.g. C:\tools\kubectl.exe)`,
 		},
 		{
 			Key:             "dataDir",
@@ -268,6 +319,20 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = s.store.SetSetting("git_exe", trimmed)
 			s.git.EnsureBaseline()
+		}
+	}
+	for uiKey, dbKey := range map[string]string{
+		"dockerExe":  "docker_exe",
+		"helmExe":    "helm_exe",
+		"kubectlExe": "kubectl_exe",
+	} {
+		if raw, has := body.Values[uiKey]; has {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				_ = s.store.DeleteSetting(dbKey)
+			} else {
+				_ = s.store.SetSetting(dbKey, trimmed)
+			}
 		}
 	}
 

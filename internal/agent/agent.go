@@ -276,6 +276,18 @@ func detectCapabilities() map[string]string {
 	if _, err := exec.LookPath("bash"); err == nil {
 		caps["bash"] = "true"
 	}
+	if _, err := exec.LookPath("docker"); err == nil {
+		caps["docker"] = "true"
+	}
+	if _, err := exec.LookPath("helm"); err == nil {
+		caps["helm"] = "true"
+	}
+	if _, err := exec.LookPath("kubectl"); err == nil {
+		caps["kubectl"] = "true"
+	}
+	if _, err := exec.LookPath("wsl"); err == nil {
+		caps["wsl"] = "true"
+	}
 	return caps
 }
 

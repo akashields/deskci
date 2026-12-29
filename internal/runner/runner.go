@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -384,6 +385,24 @@ func buildExecCommand(step pipeline.StepSpec, workDir string, vars map[string]st
 		}
 		return exec.Command("sh", "-c", full), full, nil
 
+	case "docker":
+		cmd, desc := formatDockerCommand(step.Docker, workDir, vars)
+		return cmd, desc, nil
+
+	case "helm":
+		full := formatHelmCommand(step.Helm, vars)
+		if runtime.GOOS == "windows" {
+			return exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", full), full, nil
+		}
+		return exec.Command("sh", "-c", full), full, nil
+
+	case "kubectl":
+		full := formatKubectlCommand(step.Kubectl, vars)
+		if runtime.GOOS == "windows" {
+			return exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", full), full, nil
+		}
+		return exec.Command("sh", "-c", full), full, nil
+
 	default:
 		body := expandVars(step.Script, vars)
 		if runtime.GOOS == "windows" {
@@ -604,6 +623,276 @@ func formatCakeCommand(c *pipeline.CakeStep, vars map[string]string) string {
 		sb.WriteString(extra)
 	}
 	return sb.String()
+}
+
+func resolveToolExe(defaultName, envKey string, vars map[string]string) string {
+	if v := strings.TrimSpace(vars[envKey]); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+		return v
+	}
+	return defaultName
+}
+
+func quoteTool(exe string) string {
+	if strings.ContainsAny(exe, " \t") && !strings.HasPrefix(exe, `"`) {
+		return `"` + exe + `"`
+	}
+	return exe
+}
+
+// windowsPathToWSL converts C:\TFS\Dev -> /mnt/c/TFS/Dev when invoking wsl.exe from Windows.
+func windowsPathToWSL(p string) string {
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
+		drive := strings.ToLower(p[:1])
+		rest := strings.ReplaceAll(p[2:], `\`, `/`)
+		if !strings.HasPrefix(rest, "/") {
+			rest = "/" + rest
+		}
+		return "/mnt/" + drive + rest
+	}
+	return strings.ReplaceAll(p, `\`, `/`)
+}
+
+func formatDockerCommand(d *pipeline.DockerStep, workDir string, vars map[string]string) (*exec.Cmd, string) {
+	wslDistro := expandVars(d.WSLDistro, vars)
+	useWSL := runtime.GOOS == "windows" && strings.TrimSpace(wslDistro) != ""
+
+	exe := "docker"
+	if !useWSL {
+		exe = quoteTool(resolveToolExe("docker", "DESKCI_DOCKER_EXE", vars))
+	}
+
+	action := strings.ToLower(strings.TrimSpace(expandVars(d.Action, vars)))
+	if action == "" {
+		action = "build"
+	}
+
+	var cmds []string
+	if action == "push" {
+		for _, t := range d.Tags {
+			tag := expandVars(t, vars)
+			if tag != "" {
+				cmds = append(cmds, fmt.Sprintf(`%s push "%s"`, exe, tag))
+			}
+		}
+	} else {
+		var sb strings.Builder
+		sb.WriteString(exe + " build")
+		if df := expandVars(d.Dockerfile, vars); df != "" {
+			if useWSL {
+				df = windowsPathToWSL(df)
+			}
+			sb.WriteString(fmt.Sprintf(` -f "%s"`, df))
+		}
+		if tgt := expandVars(d.Target, vars); tgt != "" {
+			sb.WriteString(fmt.Sprintf(` --target "%s"`, tgt))
+		}
+		if d.NoCache {
+			sb.WriteString(" --no-cache")
+		}
+		for _, t := range d.Tags {
+			tag := expandVars(t, vars)
+			if tag != "" {
+				sb.WriteString(fmt.Sprintf(` -t "%s"`, tag))
+			}
+		}
+		if len(d.BuildArgs) > 0 {
+			keys := make([]string, 0, len(d.BuildArgs))
+			for k := range d.BuildArgs {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				sb.WriteString(fmt.Sprintf(` --build-arg "%s=%s"`, k, expandVars(d.BuildArgs[k], vars)))
+			}
+		}
+		if extra := expandVars(d.Args, vars); extra != "" {
+			sb.WriteString(" " + extra)
+		}
+		ctxDir := expandVars(d.Context, vars)
+		if ctxDir == "" {
+			ctxDir = "."
+		}
+		if useWSL {
+			ctxDir = windowsPathToWSL(ctxDir)
+		}
+		sb.WriteString(fmt.Sprintf(` "%s"`, ctxDir))
+		cmds = append(cmds, sb.String())
+
+		if d.Push {
+			for _, t := range d.Tags {
+				tag := expandVars(t, vars)
+				if tag != "" {
+					cmds = append(cmds, fmt.Sprintf(`%s push "%s"`, exe, tag))
+				}
+			}
+		}
+	}
+
+	if useWSL {
+		wslWork := windowsPathToWSL(workDir)
+		script := fmt.Sprintf(`cd "%s" && %s`, wslWork, strings.Join(cmds, " && "))
+		desc := fmt.Sprintf("wsl(%s): %s", wslDistro, strings.Join(cmds, " && "))
+		return exec.Command("wsl.exe", "-d", wslDistro, "--", "bash", "-euo", "pipefail", "-c", script), desc
+	}
+
+	sep := " && "
+	if runtime.GOOS == "windows" {
+		// PowerShell 5.1 does not support &&, so check $LASTEXITCODE cleanly
+		full := strings.Join(cmds, "; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ")
+		return exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", full), strings.Join(cmds, sep)
+	}
+	full := strings.Join(cmds, sep)
+	return exec.Command("sh", "-ec", full), full
+}
+
+func formatHelmCommand(h *pipeline.HelmStep, vars map[string]string) string {
+	exe := quoteTool(resolveToolExe("helm", "DESKCI_HELM_EXE", vars))
+	action := strings.ToLower(strings.TrimSpace(expandVars(h.Action, vars)))
+	if action == "" {
+		action = "upgrade"
+	}
+
+	var sb strings.Builder
+	sb.WriteString(exe + " " + action)
+	if action == "upgrade" {
+		sb.WriteString(" --install")
+	}
+	if rel := expandVars(h.Release, vars); rel != "" && action != "lint" {
+		sb.WriteString(fmt.Sprintf(` "%s"`, rel))
+	}
+	if ch := expandVars(h.Chart, vars); ch != "" {
+		sb.WriteString(fmt.Sprintf(` "%s"`, ch))
+	}
+	if kc := expandVars(h.KubeContext, vars); kc != "" {
+		sb.WriteString(fmt.Sprintf(` --kube-context "%s"`, kc))
+	}
+	if ns := expandVars(h.Namespace, vars); ns != "" {
+		sb.WriteString(fmt.Sprintf(` --namespace "%s"`, ns))
+	}
+	if h.CreateNamespace && (action == "upgrade" || action == "install") {
+		sb.WriteString(" --create-namespace")
+	}
+	for _, vf := range h.ValuesFiles {
+		v := expandVars(vf, vars)
+		if v != "" {
+			sb.WriteString(fmt.Sprintf(` -f "%s"`, v))
+		}
+	}
+	if len(h.Set) > 0 {
+		keys := make([]string, 0, len(h.Set))
+		for k := range h.Set {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			sb.WriteString(fmt.Sprintf(` --set "%s=%s"`, k, expandVars(h.Set[k], vars)))
+		}
+	}
+	if h.Wait {
+		sb.WriteString(" --wait")
+	}
+	if h.Atomic {
+		sb.WriteString(" --atomic")
+	}
+	if to := expandVars(h.Timeout, vars); to != "" {
+		sb.WriteString(fmt.Sprintf(` --timeout "%s"`, to))
+	}
+	if extra := expandVars(h.Args, vars); extra != "" {
+		sb.WriteString(" " + extra)
+	}
+	return sb.String()
+}
+
+func formatKubectlCommand(k *pipeline.KubectlStep, vars map[string]string) string {
+	exe := quoteTool(resolveToolExe("kubectl", "DESKCI_KUBECTL_EXE", vars))
+	var ctxFlags string
+	if kc := expandVars(k.KubeContext, vars); kc != "" {
+		ctxFlags += fmt.Sprintf(` --context "%s"`, kc)
+	}
+	if ns := expandVars(k.Namespace, vars); ns != "" {
+		ctxFlags += fmt.Sprintf(` --namespace "%s"`, ns)
+	}
+
+	action := strings.ToLower(strings.TrimSpace(expandVars(k.Action, vars)))
+	if action == "" {
+		if k.Secret != nil {
+			action = "secret"
+		} else if k.Rollout != "" {
+			action = "rollout"
+		} else {
+			action = "apply"
+		}
+	}
+
+	switch action {
+	case "secret":
+		if k.Secret == nil {
+			return exe + ctxFlags + " get secrets"
+		}
+		sec := k.Secret
+		st := strings.ToLower(strings.TrimSpace(expandVars(sec.Type, vars)))
+		if st == "" {
+			if sec.Server != "" {
+				st = "docker-registry"
+			} else {
+				st = "generic"
+			}
+		}
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf(`%s%s create secret %s "%s"`, exe, ctxFlags, st, expandVars(sec.Name, vars)))
+		if st == "docker-registry" {
+			if v := expandVars(sec.Server, vars); v != "" {
+				sb.WriteString(fmt.Sprintf(` --docker-server="%s"`, v))
+			}
+			if v := expandVars(sec.Username, vars); v != "" {
+				sb.WriteString(fmt.Sprintf(` --docker-username="%s"`, v))
+			}
+			if v := expandVars(sec.Password, vars); v != "" {
+				sb.WriteString(fmt.Sprintf(` --docker-password="%s"`, v))
+			}
+			if v := expandVars(sec.Email, vars); v != "" {
+				sb.WriteString(fmt.Sprintf(` --docker-email="%s"`, v))
+			}
+		} else {
+			keys := make([]string, 0, len(sec.Literals))
+			for key := range sec.Literals {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			for _, key := range keys {
+				sb.WriteString(fmt.Sprintf(` --from-literal="%s=%s"`, key, expandVars(sec.Literals[key], vars)))
+			}
+		}
+		// Idempotent upsert via dry-run pipe
+		sb.WriteString(fmt.Sprintf(` --dry-run=client -o yaml | %s%s apply -f -`, exe, ctxFlags))
+		return sb.String()
+
+	case "rollout":
+		return fmt.Sprintf(`%s%s rollout %s`, exe, ctxFlags, expandVars(k.Rollout, vars))
+
+	case "args":
+		return fmt.Sprintf(`%s%s %s`, exe, ctxFlags, expandVars(k.Args, vars))
+
+	default: // apply | delete
+		var sb strings.Builder
+		sb.WriteString(exe + ctxFlags + " " + action)
+		if kus := expandVars(k.Kustomize, vars); kus != "" {
+			sb.WriteString(fmt.Sprintf(` -k "%s"`, kus))
+		}
+		for _, f := range k.Files {
+			fp := expandVars(f, vars)
+			if fp != "" {
+				sb.WriteString(fmt.Sprintf(` -f "%s"`, fp))
+			}
+		}
+		if extra := expandVars(k.Args, vars); extra != "" {
+			sb.WriteString(" " + extra)
+		}
+		return sb.String()
+	}
 }
 
 func firstLine(s string) string {

@@ -8,7 +8,7 @@ interface SnippetAssistantProps {
   onClose: () => void;
 }
 
-type SnippetKind = 'cake' | 'pwsh' | 'publish' | 'download' | 'job' | 'stage';
+type SnippetKind = 'cake' | 'pwsh' | 'docker' | 'helm' | 'kubectl' | 'publish' | 'download' | 'job' | 'stage';
 
 export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
   availableJobs,
@@ -34,6 +34,24 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
 
   const [artName, setArtName] = useState('nupkg');
   const [artPath, setArtPath] = useState('artifacts/nupkg/*.nupkg');
+
+  // Docker / Helm / Kubectl states
+  const [dockerfile, setDockerfile] = useState('src/MyApi/Dockerfile');
+  const [dockerContext, setDockerContext] = useState('.');
+  const [dockerTag, setDockerTag] = useState('myacr.azurecr.io/myapi:$(Build.BuildNumber)');
+  const [dockerWSL, setDockerWSL] = useState('Ubuntu');
+  const [dockerPush, setDockerPush] = useState(false);
+
+  const [helmRelease, setHelmRelease] = useState('suite-dev');
+  const [helmChart, setHelmChart] = useState('charts/suite');
+  const [kubeContext, setKubeContext] = useState('aks-dev');
+  const [kubeNamespace, setKubeNamespace] = useState('dev');
+  const [helmValues, setHelmValues] = useState('charts/values-dev.yaml');
+
+  const [k8sMode, setK8sMode] = useState<'secret' | 'kustomize' | 'apply'>('secret');
+  const [k8sSecretName, setK8sSecretName] = useState('acr-pull-secret');
+  const [k8sAcrServer, setK8sAcrServer] = useState('myacr.azurecr.io');
+  const [k8sPath, setK8sPath] = useState('deploy/overlays/dev');
 
   const [jobId, setJobId] = useState('App_NewService');
   const [jobDeps, setJobDeps] = useState<string[]>([]);
@@ -74,6 +92,58 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
         } else {
           lines.push(`  pwsh: |`);
           bodyLines.forEach((l) => lines.push(`    ${l}`));
+        }
+        return lines.join('\n');
+      }
+      case 'docker': {
+        const lines = [
+          `- name: ${stepName || 'Build Container Image'}`,
+          `  docker:`,
+          `    dockerfile: ${dockerfile || 'Dockerfile'}`,
+          `    context: ${dockerContext || '.'}`,
+          `    tags: ["${dockerTag || 'myacr.azurecr.io/app:$(Build.BuildNumber)'}"]`,
+        ];
+        if (dockerWSL.trim()) lines.push(`    wslDistro: ${dockerWSL.trim()}`);
+        if (dockerPush) lines.push(`    push: true`);
+        return lines.join('\n');
+      }
+      case 'helm': {
+        const lines = [
+          `- name: ${stepName || 'Deploy Helm Chart'}`,
+          `  helm:`,
+          `    action: upgrade`,
+          `    release: ${helmRelease || 'my-release'}`,
+          `    chart: ${helmChart || 'charts/suite'}`,
+        ];
+        if (kubeContext.trim()) lines.push(`    kubeContext: ${kubeContext.trim()}`);
+        if (kubeNamespace.trim()) {
+          lines.push(`    namespace: ${kubeNamespace.trim()}`);
+          lines.push(`    createNamespace: true`);
+        }
+        if (helmValues.trim()) lines.push(`    valuesFiles: ["${helmValues.trim()}"]`);
+        lines.push(`    set:`);
+        lines.push(`      image.tag: "$(Build.BuildNumber)"`);
+        lines.push(`    wait: true`);
+        return lines.join('\n');
+      }
+      case 'kubectl': {
+        const lines = [
+          `- name: ${stepName || 'kubectl Step'}`,
+          `  kubectl:`,
+        ];
+        if (kubeContext.trim()) lines.push(`    kubeContext: ${kubeContext.trim()}`);
+        if (kubeNamespace.trim()) lines.push(`    namespace: ${kubeNamespace.trim()}`);
+        if (k8sMode === 'secret') {
+          lines.push(`    secret:`);
+          lines.push(`      name: ${k8sSecretName || 'acr-pull-secret'}`);
+          lines.push(`      type: docker-registry`);
+          lines.push(`      server: ${k8sAcrServer || 'myacr.azurecr.io'}`);
+          lines.push(`      username: "$(ACR_USER)"`);
+          lines.push(`      password: "$(ACR_PASSWORD)"`);
+        } else if (k8sMode === 'kustomize') {
+          lines.push(`    kustomize: ${k8sPath || 'deploy/overlays/dev'}`);
+        } else {
+          lines.push(`    files: ["${k8sPath || 'deploy/manifest.yaml'}"]`);
         }
         return lines.join('\n');
       }
@@ -123,7 +193,10 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
     }
   }, [
     kind, stepName, cakeMode, cakeProject, cakeConfig, cakeNoBuild, cakeTarget, cakeScript, cakeExclusive, cakeArgs,
-    pwshScript, condition, artName, artPath, jobId, jobDeps, jobLocks, jobDemands,
+    pwshScript, condition, dockerfile, dockerContext, dockerTag, dockerWSL, dockerPush,
+    helmRelease, helmChart, kubeContext, kubeNamespace, helmValues,
+    k8sMode, k8sSecretName, k8sAcrServer, k8sPath,
+    artName, artPath, jobId, jobDeps, jobLocks, jobDemands,
     stageId, stageDisplay, stageDep,
   ]);
 
@@ -148,6 +221,9 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
           [
             ['cake', 'Cake'],
             ['pwsh', 'PowerShell'],
+            ['docker', 'Docker'],
+            ['helm', 'Helm'],
+            ['kubectl', 'kubectl'],
             ['publish', 'Publish'],
             ['download', 'Download'],
             ['job', 'Job'],
@@ -254,6 +330,102 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
                 onChange={(e) => setCondition(e.target.value)}
               />
             </div>
+          </>
+        )}
+
+        {kind === 'docker' && (
+          <>
+            <div className="form-field">
+              <label>Step Name</label>
+              <input value={stepName} onChange={(e) => setStepName(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Dockerfile</label>
+              <input value={dockerfile} onChange={(e) => setDockerfile(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Build Context</label>
+              <input value={dockerContext} onChange={(e) => setDockerContext(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Image Tag</label>
+              <input value={dockerTag} onChange={(e) => setDockerTag(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>WSL Distro (optional, runs inside WSL directly)</label>
+              <input placeholder="e.g. Ubuntu (blank = local docker)" value={dockerWSL} onChange={(e) => setDockerWSL(e.target.value)} />
+            </div>
+            <label className="checkbox-inline">
+              <input type="checkbox" checked={dockerPush} onChange={(e) => setDockerPush(e.target.checked)} />
+              Push image after build
+            </label>
+          </>
+        )}
+
+        {kind === 'helm' && (
+          <>
+            <div className="form-field">
+              <label>Step Name</label>
+              <input value={stepName} onChange={(e) => setStepName(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Release Name</label>
+              <input value={helmRelease} onChange={(e) => setHelmRelease(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Chart Path</label>
+              <input value={helmChart} onChange={(e) => setHelmChart(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Kube Context Guardrail (--kube-context)</label>
+              <input value={kubeContext} onChange={(e) => setKubeContext(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Namespace</label>
+              <input value={kubeNamespace} onChange={(e) => setKubeNamespace(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Values Override File</label>
+              <input value={helmValues} onChange={(e) => setHelmValues(e.target.value)} />
+            </div>
+          </>
+        )}
+
+        {kind === 'kubectl' && (
+          <>
+            <div className="form-field">
+              <label>Action</label>
+              <select value={k8sMode} onChange={(e) => setK8sMode(e.target.value as 'secret' | 'kustomize' | 'apply')}>
+                <option value="secret">ACR Image Pull Secret (idempotent)</option>
+                <option value="kustomize">Apply Kustomize (-k)</option>
+                <option value="apply">Apply Manifests (-f)</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Kube Context Guardrail (--context)</label>
+              <input value={kubeContext} onChange={(e) => setKubeContext(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Namespace</label>
+              <input value={kubeNamespace} onChange={(e) => setKubeNamespace(e.target.value)} />
+            </div>
+            {k8sMode === 'secret' ? (
+              <>
+                <div className="form-field">
+                  <label>Secret Name</label>
+                  <input value={k8sSecretName} onChange={(e) => setK8sSecretName(e.target.value)} />
+                </div>
+                <div className="form-field">
+                  <label>Registry Server</label>
+                  <input value={k8sAcrServer} onChange={(e) => setK8sAcrServer(e.target.value)} />
+                </div>
+              </>
+            ) : (
+              <div className="form-field">
+                <label>{k8sMode === 'kustomize' ? 'Kustomize Directory' : 'Manifest File'}</label>
+                <input value={k8sPath} onChange={(e) => setK8sPath(e.target.value)} />
+              </div>
+            )}
           </>
         )}
 

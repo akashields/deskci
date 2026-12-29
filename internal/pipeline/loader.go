@@ -374,6 +374,53 @@ func rawJobToJob(rj RawJobRef, stageID string, params map[string]any) *Job {
 			c.Command = substituteString(st.Cake.Command, params)
 			s.Cake = &c
 		}
+		if st.Docker != nil {
+			d := *st.Docker
+			d.Action = substituteString(d.Action, params)
+			d.Dockerfile = substituteString(d.Dockerfile, params)
+			d.Context = substituteString(d.Context, params)
+			d.Tags = substituteSlice(d.Tags, params)
+			d.BuildArgs = substituteMap(d.BuildArgs, params)
+			d.Target = substituteString(d.Target, params)
+			d.WSLDistro = substituteString(d.WSLDistro, params)
+			d.Args = substituteString(d.Args, params)
+			s.Docker = &d
+		}
+		if st.Helm != nil {
+			h := *st.Helm
+			h.Action = substituteString(h.Action, params)
+			h.Release = substituteString(h.Release, params)
+			h.Chart = substituteString(h.Chart, params)
+			h.Namespace = substituteString(h.Namespace, params)
+			h.KubeContext = substituteString(h.KubeContext, params)
+			h.ValuesFiles = substituteSlice(h.ValuesFiles, params)
+			h.Set = substituteMap(h.Set, params)
+			h.Timeout = substituteString(h.Timeout, params)
+			h.Args = substituteString(h.Args, params)
+			s.Helm = &h
+		}
+		if st.Kubectl != nil {
+			k := *st.Kubectl
+			k.Action = substituteString(k.Action, params)
+			k.Namespace = substituteString(k.Namespace, params)
+			k.KubeContext = substituteString(k.KubeContext, params)
+			k.Files = substituteSlice(k.Files, params)
+			k.Kustomize = substituteString(k.Kustomize, params)
+			k.Rollout = substituteString(k.Rollout, params)
+			k.Args = substituteString(k.Args, params)
+			if st.Kubectl.Secret != nil {
+				sec := *st.Kubectl.Secret
+				sec.Name = substituteString(sec.Name, params)
+				sec.Type = substituteString(sec.Type, params)
+				sec.Server = substituteString(sec.Server, params)
+				sec.Username = substituteString(sec.Username, params)
+				sec.Password = substituteString(sec.Password, params)
+				sec.Email = substituteString(sec.Email, params)
+				sec.Literals = substituteMap(sec.Literals, params)
+				k.Secret = &sec
+			}
+			s.Kubectl = &k
+		}
 		if st.Publish != nil {
 			a := *st.Publish
 			a.Name = substituteString(a.Name, params)

@@ -65,9 +65,61 @@ type StepSpec struct {
 	Cmd        string       `yaml:"cmd,omitempty" json:"cmd,omitempty"`
 	Bash       string       `yaml:"bash,omitempty" json:"bash,omitempty"`
 	Script     string       `yaml:"script,omitempty" json:"script,omitempty"`
-	Cake       *CakeStep    `yaml:"cake,omitempty" json:"cake,omitempty"`
+	Cake       *CakeStep     `yaml:"cake,omitempty" json:"cake,omitempty"`
+	Docker     *DockerStep   `yaml:"docker,omitempty" json:"docker,omitempty"`
+	Helm       *HelmStep     `yaml:"helm,omitempty" json:"helm,omitempty"`
+	Kubectl    *KubectlStep  `yaml:"kubectl,omitempty" json:"kubectl,omitempty"`
 	Publish    *ArtifactStep `yaml:"publish,omitempty" json:"publish,omitempty"`
 	Download   *ArtifactStep `yaml:"download,omitempty" json:"download,omitempty"`
+}
+
+type DockerStep struct {
+	Action     string            `yaml:"action,omitempty" json:"action,omitempty"`         // build (default) | push
+	Dockerfile string            `yaml:"dockerfile,omitempty" json:"dockerfile,omitempty"` // e.g. src/MyApi/Dockerfile
+	Context    string            `yaml:"context,omitempty" json:"context,omitempty"`       // e.g. . or publish/MyApi
+	Tags       StringList        `yaml:"tags,omitempty" json:"tags,omitempty"`             // e.g. [myacr.azurecr.io/api:$(Build.BuildNumber)]
+	BuildArgs  map[string]string `yaml:"buildArgs,omitempty" json:"buildArgs,omitempty"`
+	Target     string            `yaml:"target,omitempty" json:"target,omitempty"`
+	NoCache    bool              `yaml:"noCache,omitempty" json:"noCache,omitempty"`
+	Push       bool              `yaml:"push,omitempty" json:"push,omitempty"`             // Also push tags after build
+	WSLDistro  string            `yaml:"wslDistro,omitempty" json:"wslDistro,omitempty"`   // Optional: run via 'wsl -d <distro>' from Windows
+	Args       string            `yaml:"args,omitempty" json:"args,omitempty"`
+}
+
+type HelmStep struct {
+	Action          string            `yaml:"action,omitempty" json:"action,omitempty"`                   // upgrade (default) | install | template | lint | uninstall
+	Release         string            `yaml:"release,omitempty" json:"release,omitempty"`
+	Chart           string            `yaml:"chart,omitempty" json:"chart,omitempty"`
+	Namespace       string            `yaml:"namespace,omitempty" json:"namespace,omitempty"`
+	CreateNamespace bool              `yaml:"createNamespace,omitempty" json:"createNamespace,omitempty"`
+	KubeContext     string            `yaml:"kubeContext,omitempty" json:"kubeContext,omitempty"`         // Guardrail: passed as --kube-context
+	ValuesFiles     StringList        `yaml:"valuesFiles,omitempty" json:"valuesFiles,omitempty"`
+	Set             map[string]string `yaml:"set,omitempty" json:"set,omitempty"`
+	Wait            bool              `yaml:"wait,omitempty" json:"wait,omitempty"`
+	Atomic          bool              `yaml:"atomic,omitempty" json:"atomic,omitempty"`
+	Timeout         string            `yaml:"timeout,omitempty" json:"timeout,omitempty"`                 // e.g. 5m
+	Args            string            `yaml:"args,omitempty" json:"args,omitempty"`
+}
+
+type KubectlStep struct {
+	Action      string            `yaml:"action,omitempty" json:"action,omitempty"`           // apply (default) | delete | rollout | secret | args
+	Namespace   string            `yaml:"namespace,omitempty" json:"namespace,omitempty"`
+	KubeContext string            `yaml:"kubeContext,omitempty" json:"kubeContext,omitempty"` // Guardrail: passed as --context
+	Files       StringList        `yaml:"files,omitempty" json:"files,omitempty"`             // For apply/delete -f
+	Kustomize   string            `yaml:"kustomize,omitempty" json:"kustomize,omitempty"`     // For apply/delete -k <dir>
+	Rollout     string            `yaml:"rollout,omitempty" json:"rollout,omitempty"`         // e.g. "restart deployment/billing-api"
+	Secret      *K8sSecretSpec    `yaml:"secret,omitempty" json:"secret,omitempty"`           // Idempotent docker-registry or generic secret apply
+	Args        string            `yaml:"args,omitempty" json:"args,omitempty"`
+}
+
+type K8sSecretSpec struct {
+	Name        string            `yaml:"name" json:"name"`
+	Type        string            `yaml:"type,omitempty" json:"type,omitempty"` // docker-registry | generic
+	Server      string            `yaml:"server,omitempty" json:"server,omitempty"`
+	Username    string            `yaml:"username,omitempty" json:"username,omitempty"`
+	Password    string            `yaml:"password,omitempty" json:"password,omitempty"`
+	Email       string            `yaml:"email,omitempty" json:"email,omitempty"`
+	Literals    map[string]string `yaml:"literals,omitempty" json:"literals,omitempty"`
 }
 
 type CakeStep struct {
@@ -101,6 +153,12 @@ func (s StepSpec) Kind() string {
 		return "script"
 	case s.Cake != nil:
 		return "cake"
+	case s.Docker != nil:
+		return "docker"
+	case s.Helm != nil:
+		return "helm"
+	case s.Kubectl != nil:
+		return "kubectl"
 	case s.Publish != nil:
 		return "publish"
 	case s.Download != nil:

@@ -146,6 +146,66 @@
             "command": { "type": "string", "description": "Override base command (default: 'dotnet cake' or 'dotnet run')." }
           }
         },
+        "docker": {
+          "type": "object",
+          "description": "Build and optionally push a Linux container image (optionally executed directly inside WSL via wslDistro).",
+          "properties": {
+            "action": { "type": "string", "enum": ["build", "push"], "default": "build" },
+            "dockerfile": { "type": "string", "description": "Path to Dockerfile." },
+            "context": { "type": "string", "description": "Docker build context folder (default '.')." },
+            "tags": { "$ref": "#/definitions/stringOrList", "description": "Image tag(s), e.g. 'myacr.azurecr.io/billing:$(Build.BuildNumber)'." },
+            "buildArgs": { "type": "object", "additionalProperties": { "type": "string" } },
+            "target": { "type": "string", "description": "Optional multi-stage build target." },
+            "noCache": { "type": "boolean" },
+            "push": { "type": "boolean", "description": "Push all tags after build succeeds." },
+            "wslDistro": { "type": "string", "description": "Optional WSL distro name (e.g. 'Ubuntu') to run docker build inside WSL from Windows without a separate agent." },
+            "args": { "type": "string", "description": "Additional CLI arguments." }
+          }
+        },
+        "helm": {
+          "type": "object",
+          "description": "Deploy or validate a Helm chart using your local ~/.kube/config.",
+          "properties": {
+            "action": { "type": "string", "enum": ["upgrade", "install", "template", "lint", "uninstall"], "default": "upgrade" },
+            "release": { "type": "string", "description": "Helm release name." },
+            "chart": { "type": "string", "description": "Chart path or repo/chart reference." },
+            "namespace": { "type": "string" },
+            "createNamespace": { "type": "boolean" },
+            "kubeContext": { "type": "string", "description": "Safety guardrail passed as --kube-context so builds always hit the intended cluster." },
+            "valuesFiles": { "$ref": "#/definitions/stringOrList", "description": "Override values YAML file(s)." },
+            "set": { "type": "object", "additionalProperties": { "type": "string" } },
+            "wait": { "type": "boolean" },
+            "atomic": { "type": "boolean" },
+            "timeout": { "type": "string", "description": "e.g. '5m'." },
+            "args": { "type": "string" }
+          }
+        },
+        "kubectl": {
+          "type": "object",
+          "description": "Run kubectl apply, Kustomize, rollout, idempotent secret creation (including ACR imagePullSecrets), or raw args using local ~/.kube/config.",
+          "properties": {
+            "action": { "type": "string", "enum": ["apply", "delete", "rollout", "secret", "args"] },
+            "namespace": { "type": "string" },
+            "kubeContext": { "type": "string", "description": "Safety guardrail passed as --context." },
+            "files": { "$ref": "#/definitions/stringOrList", "description": "Manifest file(s) for -f." },
+            "kustomize": { "type": "string", "description": "Kustomize directory for -k." },
+            "rollout": { "type": "string", "description": "e.g. 'restart deployment/billing-api'." },
+            "secret": {
+              "type": "object",
+              "required": ["name"],
+              "properties": {
+                "name": { "type": "string" },
+                "type": { "type": "string", "enum": ["docker-registry", "generic"] },
+                "server": { "type": "string" },
+                "username": { "type": "string" },
+                "password": { "type": "string" },
+                "email": { "type": "string" },
+                "literals": { "type": "object", "additionalProperties": { "type": "string" } }
+              }
+            },
+            "args": { "type": "string" }
+          }
+        },
         "publish": {
           "type": "object",
           "description": "Publish matching files to the local/HTTP artifact store.",

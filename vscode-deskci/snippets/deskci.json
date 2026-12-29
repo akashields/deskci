@@ -119,6 +119,56 @@
       "$0"
     ]
   },
+  "DeskCI Docker Build (WSL Optional)": {
+    "prefix": "deskci-docker",
+    "description": "Build and optionally push a Linux container image (supports running inside WSL via wslDistro)",
+    "body": [
+      "- name: ${1:Build Container Image}",
+      "  docker:",
+      "    dockerfile: ${2:src/MyApi/Dockerfile}",
+      "    context: ${3:.}",
+      "    tags: [\"${4:myacr.azurecr.io/myapi:$(Build.BuildNumber)}\"]",
+      "    wslDistro: ${5:Ubuntu}",
+      "    push: ${6|false,true|}",
+      "$0"
+    ]
+  },
+  "DeskCI Helm Upgrade": {
+    "prefix": "deskci-helm",
+    "description": "Deploy a Helm chart with kubeContext safety guardrail and override values files",
+    "body": [
+      "- name: ${1:Deploy Helm Chart}",
+      "  helm:",
+      "    action: upgrade",
+      "    release: ${2:my-release}",
+      "    chart: ${3:charts/my-suite}",
+      "    kubeContext: ${4:aks-dev}",
+      "    namespace: ${5:dev}",
+      "    createNamespace: true",
+      "    valuesFiles: [\"${6:charts/values-dev.yaml}\"]",
+      "    set:",
+      "      image.tag: \"$(Build.BuildNumber)\"",
+      "    wait: true",
+      "$0"
+    ]
+  },
+  "DeskCI Kubectl Secret (ACR imagePullSecret)": {
+    "prefix": "deskci-k8s-secret",
+    "description": "Idempotently create/update a Kubernetes docker-registry imagePullSecret",
+    "body": [
+      "- name: ${1:Ensure ACR Pull Secret}",
+      "  kubectl:",
+      "    kubeContext: ${2:aks-dev}",
+      "    namespace: ${3:dev}",
+      "    secret:",
+      "      name: ${4:acr-pull-secret}",
+      "      type: docker-registry",
+      "      server: ${5:myacr.azurecr.io}",
+      "      username: \"$(ACR_USER)\"",
+      "      password: \"$(ACR_PASSWORD)\"",
+      "$0"
+    ]
+  },
   "DeskCI VSO Output Variable": {
     "prefix": "deskci-vso-var",
     "description": "Emit an Azure DevOps / DeskCI dynamic output variable",

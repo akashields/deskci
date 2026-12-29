@@ -187,6 +187,58 @@ Compile the Cake build project **once** in Stage 1 (`dotnet build build/Build.cs
     command: dotnet cake               # Optional raw command override
 ```
 
+### Docker Step (`docker`) — Optional Direct WSL Execution
+Build Linux container images using local Docker Desktop **or** directly inside WSL2 (`wslDistro:`) without manually starting a separate WSL agent. DeskCI automatically converts Windows paths (`C:\TFS\...` → `/mnt/c/TFS/...`) when `wslDistro` is set. Configure an explicit `docker.exe` path in **Settings → Containers & Kubernetes Tools** if not on `PATH`.
+```yaml
+- name: Build Billing Image
+  docker:
+    dockerfile: src/Billing/Dockerfile
+    context: artifacts/publish/Billing
+    tags: ["myacr.azurecr.io/billing:$(Build.BuildNumber)"]
+    buildArgs:
+      BUILD_VERSION: "$(Build.BuildNumber)"
+    wslDistro: Ubuntu                  # Optional: run inside WSL without a separate agent
+    push: false                        # Set true to push all tags after build
+```
+
+### Helm Step (`helm`)
+Deploys charts/subcharts using your local `~/.kube/config` (supports AKS `kubelogin` / Entra ID auth natively). Configure an explicit `helm.exe` path in **Settings** if not on `PATH`.
+```yaml
+- name: Deploy Billing Subchart
+  helm:
+    action: upgrade                    # upgrade (--install) | install | template | lint | uninstall
+    release: suite-dev
+    chart: charts/suite
+    kubeContext: aks-dev               # Safety guardrail: prevents deploying to the wrong cluster!
+    namespace: dev
+    createNamespace: true
+    valuesFiles: ["charts/values-dev.yaml"]
+    set:
+      billing.image.tag: "$(Build.BuildNumber)"
+    wait: true
+```
+
+### Kubectl Step (`kubectl`)
+Runs manifests (`files:`), Kustomize (`kustomize:`), rollouts (`rollout:`), or **idempotent secrets** (like ACR `imagePullSecret` via `--dry-run=client -o yaml | kubectl apply -f -`) using your local `~/.kube/config`.
+```yaml
+- name: Ensure ACR Image Pull Secret
+  kubectl:
+    kubeContext: aks-dev
+    namespace: dev
+    secret:
+      name: acr-pull-secret
+      type: docker-registry
+      server: myacr.azurecr.io
+      username: "$(ACR_USER)"
+      password: "$(ACR_PASSWORD)"
+
+- name: Apply Kustomize Overlay
+  kubectl:
+    kubeContext: aks-dev
+    namespace: dev
+    kustomize: deploy/overlays/dev
+```
+
 ### Artifact Steps (`publish`, `download`)
 On same-machine local agents, artifacts targeting `default`/`nupkg` map directly to `artifactsDir` with zero network copy; remote/WSL agents transfer files over HTTP (`/api/runs/{id}/artifacts/...`).
 ```yaml

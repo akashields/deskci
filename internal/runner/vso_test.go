@@ -46,6 +46,107 @@ func TestFormatCakeCommand(t *testing.T) {
 	}
 }
 
+func TestFormatDockerHelmAndKubectlCommands(t *testing.T) {
+	vars := map[string]string{
+		"Build.BuildNumber": "27.1.202612291",
+		"DESKCI_HELM_EXE":   `C:\tools\helm.exe`,
+	}
+
+	// Docker build inside WSL (translates Windows paths automatically)
+	dCmd, dDesc := formatDockerCommand(&pipeline.DockerStep{
+		Dockerfile: `C:\TFS\Dev\src\Billing\Dockerfile`,
+		Context:    `C:\TFS\Dev\artifacts\publish\Billing`,
+		Tags:       pipeline.StringList{"myacr.azurecr.io/billing:$(Build.BuildNumber)"},
+		BuildArgs:  map[string]string{"VERSION": "$(Build.BuildNumber)"},
+		WSLDistro:  "Ubuntu",
+		Push:       true,
+	}, `C:\TFS\Dev`, vars)
+	if dCmd == nil || !containsAll(dDesc, []string{
+		"wsl(Ubuntu)",
+		`docker build -f "/mnt/c/TFS/Dev/src/Billing/Dockerfile"`,
+		`-t "myacr.azurecr.io/billing:27.1.202612291"`,
+		`--build-arg "VERSION=27.1.202612291"`,
+		`"/mnt/c/TFS/Dev/artifacts/publish/Billing"`,
+		`docker push "myacr.azurecr.io/billing:27.1.202612291"`,
+	}) {
+		t.Fatalf("unexpected docker WSL command: %s", dDesc)
+	}
+
+	// Helm upgrade --install with kubeContext guardrail & custom exe path
+	hCmd := formatHelmCommand(&pipeline.HelmStep{
+		Release:         "billing",
+		Chart:           "charts/suite",
+		Namespace:       "dev-billing",
+		CreateNamespace: true,
+		KubeContext:     "aks-dev",
+		ValuesFiles:     pipeline.StringList{"charts/values-dev.yaml"},
+		Set:             map[string]string{"image.tag": "$(Build.BuildNumber)"},
+		Wait:            true,
+	}, vars)
+	if !containsAll(hCmd, []string{
+		`C:\tools\helm.exe upgrade --install "billing" "charts/suite"`,
+		`--kube-context "aks-dev"`,
+		`--namespace "dev-billing"`,
+		`--create-namespace`,
+		`-f "charts/values-dev.yaml"`,
+		`--set "image.tag=27.1.202612291"`,
+		`--wait`,
+	}) {
+		t.Fatalf("unexpected helm command: %s", hCmd)
+	}
+
+	// Kubectl idempotent ACR imagePullSecret
+	kCmd := formatKubectlCommand(&pipeline.KubectlStep{
+		Namespace:   "dev-billing",
+		KubeContext: "aks-dev",
+		Secret: &pipeline.K8sSecretSpec{
+			Name:     "acr-pull",
+			Server:   "myacr.azurecr.io",
+			Username: "u",
+			Password: "p",
+		},
+	}, vars)
+	if !containsAll(kCmd, []string{
+		`kubectl --context "aks-dev" --namespace "dev-billing" create secret docker-registry "acr-pull"`,
+		`--docker-server="myacr.azurecr.io"`,
+		`--dry-run=client -o yaml | kubectl --context "aks-dev" --namespace "dev-billing" apply -f -`,
+	}) {
+		t.Fatalf("unexpected kubectl secret command: %s", kCmd)
+	}
+
+	// Kubectl Kustomize apply
+	kkCmd := formatKubectlCommand(&pipeline.KubectlStep{
+		KubeContext: "aks-dev",
+		Namespace:   "dev-billing",
+		Kustomize:   "deploy/overlays/dev",
+	}, vars)
+	if !containsAll(kkCmd, []string{`kubectl --context "aks-dev" --namespace "dev-billing" apply -k "deploy/overlays/dev"`}) {
+		t.Fatalf("unexpected kubectl kustomize command: %s", kkCmd)
+	}
+}
+
+func containsAll(s string, subs []string) bool {
+	for _, sub := range subs {
+		if !containsSub(s, sub) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsSub(s, sub string) bool {
+	return len(sub) == 0 || (len(s) >= len(sub) && indexStr(s, sub) >= 0)
+}
+
+func indexStr(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}
+
 func TestParseVSOAndCompilerIssues(t *testing.T) {
 	cmd, ok := ParseVSO("##vso[task.setvariable variable=PackageVersion;isOutput=true]27.1.202612281")
 	if !ok {
