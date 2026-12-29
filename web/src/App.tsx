@@ -12,6 +12,7 @@ import {
   Server,
   Hammer,
   Radio,
+  Settings as SettingsIcon,
 } from 'lucide-react';
 import { api, formatDuration } from './api';
 import type {
@@ -32,9 +33,10 @@ import { AgentsPanel } from './components/AgentsPanel';
 import { RunLauncherModal } from './components/RunLauncherModal';
 import { PipelineEditor } from './components/PipelineEditor';
 import { DocsPortal } from './components/DocsPortal';
+import { SettingsPage } from './components/SettingsPage';
 
 export default function App() {
-  const [nav, setNav] = useState<'runs' | 'editor' | 'agents' | 'docs'>('runs');
+  const [nav, setNav] = useState<'runs' | 'editor' | 'agents' | 'docs' | 'settings'>('runs');
   const [subTab, setSubTab] = useState<'dag' | 'gantt' | 'artifacts'>('dag');
   const [connected, setConnected] = useState(false);
 
@@ -275,6 +277,12 @@ export default function App() {
           >
             <BookOpen size={15} /> Docs
           </button>
+          <button
+            className={`nav-tab ${nav === 'settings' ? 'active' : ''}`}
+            onClick={() => setNav('settings')}
+          >
+            <SettingsIcon size={15} /> Settings
+          </button>
         </nav>
 
         <div className="top-actions">
@@ -296,6 +304,15 @@ export default function App() {
       ) : nav === 'docs' ? (
         <main className="editor-main">
           <DocsPortal />
+        </main>
+      ) : nav === 'settings' ? (
+        <main className="main-full">
+          <SettingsPage
+            onSaved={(msg) => {
+              notify(msg);
+              api.getPipeline().then(setPipelineMeta).catch(() => {});
+            }}
+          />
         </main>
       ) : nav === 'editor' ? (
         <main className="editor-main">

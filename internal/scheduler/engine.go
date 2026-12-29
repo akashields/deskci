@@ -97,6 +97,12 @@ func (e *Engine) SetServerURL(u string) {
 	e.serverURL = strings.TrimRight(u, "/")
 }
 
+func (e *Engine) ServerURL() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.serverURL
+}
+
 func (e *Engine) DefaultPipelineFile() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()

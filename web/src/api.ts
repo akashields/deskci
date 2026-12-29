@@ -1,6 +1,7 @@
 import type {
   AgentRecord,
   ArtifactItem,
+  ConfigResponse,
   DraftValidationResponse,
   EditorFileInfo,
   LockSnapshot,
@@ -58,6 +59,15 @@ export const api = {
     }),
   listLocks: () => jsonFetch<LockSnapshot[]>('/api/locks'),
   getSettings: () => jsonFetch<StorageSettings>('/api/settings'),
+  getConfig: () => jsonFetch<ConfigResponse>('/api/config'),
+  updateConfig: (values: Record<string, string>) =>
+    jsonFetch<ConfigResponse>('/api/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ values }),
+    }),
+  resetConfig: (key: string) =>
+    jsonFetch<ConfigResponse>(`/api/config/${encodeURIComponent(key)}`, { method: 'DELETE' }),
   updateSettings: (payload: { pipelinesDir?: string; pipelineFile?: string; workspaceDir?: string }) =>
     jsonFetch<StorageSettings>('/api/settings', {
       method: 'PUT',

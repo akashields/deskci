@@ -158,6 +158,32 @@ export interface StorageSettings {
   dataDir: string;
 }
 
+export interface ConfigItem {
+  key: string;
+  label: string;
+  description: string;
+  group: string;
+  type: 'path' | 'string';
+  value: string;
+  editable: boolean;
+  requiresRestart: boolean;
+  source: 'saved' | 'startup' | 'runtime';
+  cliFlag?: string;
+  envVar?: string;
+  placeholder?: string;
+}
+
+export interface ConfigResponse {
+  items: ConfigItem[];
+  validation: {
+    valid: boolean;
+    error?: string;
+    pipelineName?: string;
+    stages?: number;
+    jobs?: number;
+  };
+}
+
 export interface DraftValidationResponse {
   valid: boolean;
   error?: string;

@@ -294,6 +294,11 @@ func (s *Store) SetSetting(key, value string) error {
 	return err
 }
 
+func (s *Store) DeleteSetting(key string) error {
+	_, err := s.db.Exec(`DELETE FROM settings WHERE key = ?`, key)
+	return err
+}
+
 func (s *Store) CreateRun(r *RunRecord, jobs []JobRunRecord) error {
 	tx, err := s.db.Begin()
 	if err != nil {

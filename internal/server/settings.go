@@ -1,0 +1,222 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"runtime"
+	"strings"
+
+	"github.com/akashields/deskci/internal/pipeline"
+)
+
+// Version is set by main at startup (overridable via -ldflags).
+var Version = "dev"
+
+// SettingItem describes one configuration value shown on the UI Settings page.
+// Add new entries in buildSettingItems() and they render automatically.
+type SettingItem struct {
+	Key             string `json:"key"`
+	Label           string `json:"label"`
+	Description     string `json:"description"`
+	Group           string `json:"group"`
+	Type            string `json:"type"` // path | string
+	Value           string `json:"value"`
+	Editable        bool   `json:"editable"`
+	RequiresRestart bool   `json:"requiresRestart"`
+	Source          string `json:"source"` // saved | startup | runtime
+	CLIFlag         string `json:"cliFlag,omitempty"`
+	EnvVar          string `json:"envVar,omitempty"`
+	Placeholder     string `json:"placeholder,omitempty"`
+}
+
+// editableSettingKeys maps UI setting keys to their persisted SQLite keys.
+var editableSettingKeys = map[string]string{
+	"pipelinesDir": "pipelines_dir",
+	"pipelineFile": "pipeline_file",
+	"workspaceDir": "workspace_dir",
+}
+
+func (s *Server) registerSettingsRoutes() {
+	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
+	s.mux.HandleFunc("PUT /api/config", s.handleUpdateConfig)
+	s.mux.HandleFunc("DELETE /api/config/{key}", s.handleResetConfig)
+}
+
+func (s *Server) settingSource(key string) string {
+	dbKey, ok := editableSettingKeys[key]
+	if !ok {
+		return "runtime"
+	}
+	if v, _ := s.store.GetSetting(dbKey); v != "" {
+		return "saved"
+	}
+	return "startup"
+}
+
+func (s *Server) buildSettingItems() []SettingItem {
+	const storageGroup = "Pipeline Storage & Workspace"
+	const runtimeGroup = "Server & Runtime"
+	return []SettingItem{
+		{
+			Key:         "pipelinesDir",
+			Label:       "Pipelines Storage Folder",
+			Description: "Where deskci.yml, pipelines/*.yml, and templates/*.yml are stored. The Editor, Docs, and MCP file tools read and write here. Can live outside your TFVC/Git source tree.",
+			Group:       storageGroup,
+			Type:        "path",
+			Value:       s.engine.DefaultPipelinesDir(),
+			Editable:    true,
+			Source:      s.settingSource("pipelinesDir"),
+			CLIFlag:     "--pipelines-dir",
+			EnvVar:      "DESKCI_PIPELINES_DIR",
+			Placeholder: `C:\deskci-pipelines`,
+		},
+		{
+			Key:         "pipelineFile",
+			Label:       "Root Pipeline File",
+			Description: "The root pipeline YAML that runs start from. A relative name resolves inside the Pipelines Storage Folder. Changing the storage folder resets this to <folder>\\deskci.yml.",
+			Group:       storageGroup,
+			Type:        "path",
+			Value:       s.engine.DefaultPipelineFile(),
+			Editable:    true,
+			Source:      s.settingSource("pipelineFile"),
+			CLIFlag:     "--file, -f",
+			Placeholder: "deskci.yml",
+		},
+		{
+			Key:         "workspaceDir",
+			Label:       "Source Workspace Folder",
+			Description: "Root of the source code that builds run against ($(Build.SourcesDirectory)). Also the folder the .NET workspace scanner inspects. Must already exist.",
+			Group:       storageGroup,
+			Type:        "path",
+			Value:       s.engine.DefaultWorkspaceDir(),
+			Editable:    true,
+			Source:      s.settingSource("workspaceDir"),
+			CLIFlag:     "--workspace, -w",
+			Placeholder: `C:\TFS\Main`,
+		},
+		{
+			Key:             "dataDir",
+			Label:           "Runtime Data Folder",
+			Description:     "SQLite database (run history, build revisions, saved settings), job logs, and uploaded artifacts. Set at startup only.",
+			Group:           runtimeGroup,
+			Type:            "path",
+			Value:           s.store.DataDir(),
+			RequiresRestart: true,
+			Source:          "startup",
+			CLIFlag:         "--data",
+		},
+		{
+			Key:             "serverUrl",
+			Label:           "Server URL",
+			Description:     "Address agents, the CLI, and MCP clients use to reach this server. Set at startup only.",
+			Group:           runtimeGroup,
+			Type:            "string",
+			Value:           s.engine.ServerURL(),
+			RequiresRestart: true,
+			Source:          "startup",
+			CLIFlag:         "--listen",
+		},
+		{
+			Key:         "version",
+			Label:       "DeskCI Version",
+			Description: "Version of the running deskci binary.",
+			Group:       runtimeGroup,
+			Type:        "string",
+			Value:       Version,
+			Source:      "runtime",
+		},
+		{
+			Key:         "platform",
+			Label:       "Server Platform",
+			Description: "Operating system and architecture of the orchestrator process.",
+			Group:       runtimeGroup,
+			Type:        "string",
+			Value:       runtime.GOOS + "/" + runtime.GOARCH,
+			Source:      "runtime",
+		},
+	}
+}
+
+func (s *Server) pipelineValidationSummary() map[string]any {
+	rf := s.engine.DefaultPipelineFile()
+	if rf == "" {
+		return map[string]any{"valid": false, "error": "no root pipeline file is configured"}
+	}
+	if _, err := os.Stat(rf); err != nil {
+		return map[string]any{"valid": false, "error": fmt.Sprintf("root pipeline file not found: %s", rf)}
+	}
+	p, err := pipeline.Load(rf, nil)
+	if err != nil {
+		return map[string]any{"valid": false, "error": err.Error()}
+	}
+	return map[string]any{
+		"valid":        true,
+		"pipelineName": p.Name,
+		"stages":       len(p.Stages),
+		"jobs":         len(p.Jobs),
+	}
+}
+
+func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items":      s.buildSettingItems(),
+		"validation": s.pipelineValidationSummary(),
+	})
+}
+
+func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Values map[string]string `json:"values"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for k := range body.Values {
+		if _, ok := editableSettingKeys[k]; !ok {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("setting %q is read-only or unknown", k))
+			return
+		}
+	}
+
+	pDir := strings.TrimSpace(body.Values["pipelinesDir"])
+	pFile := strings.TrimSpace(body.Values["pipelineFile"])
+	ws := strings.TrimSpace(body.Values["workspaceDir"])
+
+	if pDir != "" {
+		if err := os.MkdirAll(pDir, 0o755); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("cannot create pipelines folder: %v", err))
+			return
+		}
+	}
+	if ws != "" {
+		info, err := os.Stat(ws)
+		if err != nil || !info.IsDir() {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("workspace folder does not exist: %s", ws))
+			return
+		}
+	}
+	if err := s.engine.UpdatePaths(pDir, pFile, ws, true); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.handleGetConfig(w, r)
+}
+
+// handleResetConfig clears a saved override so the startup value (CLI flag,
+// environment variable, or default) is used again on the next restart.
+func (s *Server) handleResetConfig(w http.ResponseWriter, r *http.Request) {
+	key := r.PathValue("key")
+	dbKey, ok := editableSettingKeys[key]
+	if !ok {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("setting %q is read-only or unknown", key))
+		return
+	}
+	if err := s.store.DeleteSetting(dbKey); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.handleGetConfig(w, r)
+}

@@ -31,6 +31,7 @@ import (
 var versionStr = "0.1.0"
 
 func main() {
+	server.Version = versionStr
 	root := &cobra.Command{
 		Use:     "deskci",
 		Short:   "DeskCI — local distributed build orchestrator and agent runner",

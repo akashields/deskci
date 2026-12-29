@@ -69,6 +69,7 @@ func (s *Server) registerRoutes() {
 	s.registerEditorRoutes()
 	s.registerDocsRoutes()
 	s.registerMCPRoutes()
+	s.registerSettingsRoutes()
 
 	// Serve embedded React SPA on all non-/api paths
 	uiFS, err := embeddedUI()

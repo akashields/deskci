@@ -234,7 +234,7 @@ deskci up -f deskci.yml --workers 4 --open
 
 # Store pipeline YAML files separately from your TFVC/Git source workspace
 deskci up --pipelines-dir C:\Users\alex\deskci-pipelines --workspace C:\TFS\Main --workers 4 --open
-# (Also configurable via DESKCI_PIPELINES_DIR, PUT /api/settings, or the Editor sidebar gear icon)
+# (Also configurable via DESKCI_PIPELINES_DIR, the Web UI Settings page, PUT /api/config, or the deskci_configure_paths MCP tool)
 
 # Standalone server bound for LAN / WSL agents
 deskci server -f deskci.yml --listen 0.0.0.0:5050
