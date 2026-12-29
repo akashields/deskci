@@ -56,10 +56,13 @@ func (s *Server) resolveWorkspaceFile(rel string) (string, error) {
 }
 
 func (s *Server) handleListEditorFiles(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.collectEditorFiles())
+}
+
+func (s *Server) collectEditorFiles() []EditorFileInfo {
 	ws := s.engine.DefaultWorkspaceDir()
 	if ws == "" {
-		writeJSON(w, http.StatusOK, []EditorFileInfo{})
-		return
+		return []EditorFileInfo{}
 	}
 	wsAbs, _ := filepath.Abs(ws)
 	rootFileAbs := ""
@@ -119,7 +122,7 @@ func (s *Server) handleListEditorFiles(w http.ResponseWriter, r *http.Request) {
 	if files == nil {
 		files = []EditorFileInfo{}
 	}
-	writeJSON(w, http.StatusOK, files)
+	return files
 }
 
 func (s *Server) handleReadEditorFile(w http.ResponseWriter, r *http.Request) {

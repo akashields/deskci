@@ -260,3 +260,38 @@ deskci schema -o deskci.schema.json
 2. **Use `exclusive: true` on Cake steps:** Let DeskCI schedule the DAG across parallel slots instead of letting each Cake invocation rebuild upstream dependencies redundantly.
 3. **Route legacy vs. modern workloads with `demands:`:** Tag Windows-only legacy jobs (`.NET Framework`, WebForms `aspnet_compiler`, BizTalk `.btproj`) with `demands: [os=windows, tag=vs2022]` while allowing modern `.NET 10` jobs to run on any Windows or WSL/Linux agent.
 4. **Always validate before running:** Run `deskci validate` (or check the Web UI **Editor → Live DAG Preview**) to verify zero dependency cycles and zero unknown job references.
+
+---
+
+## 10. Built-In MCP Server (Connect Your AI Assistant)
+
+Every running DeskCI server (`deskci up` or `deskci server`) automatically exposes a **Streamable HTTP MCP** endpoint at **`/mcp`**—no separate process required!
+
+### Client Configuration (VS Code / Cursor / Claude / Antigravity)
+Point any HTTP-capable MCP client at your running DeskCI instance:
+
+```json
+{
+  "mcpServers": {
+    "deskci": {
+      "type": "http",
+      "url": "http://127.0.0.1:5050/mcp"
+    }
+  }
+}
+```
+
+### Exposed MCP Tools & Resources
+| Tool / Resource | Purpose |
+| :--- | :--- |
+| `deskci_get_syntax_guide` | Returns this complete YAML reference guide. |
+| `deskci_get_schema` | Returns the canonical JSON Schema for `deskci.yml`. |
+| `deskci_scan_dotnet_workspace` | Scans `.sln`, `.slnx`, `.csproj`, `.vbproj`, `.btproj`, and `*.cake` files; detects `<ProjectReference>`s, `1.0.0-*` internal NuPkgs, Cake targets, and **shared projects across multiple solutions** (lock candidates). |
+| `deskci_list_pipeline_files` | Lists `deskci.yml`, `pipelines/*.yml`, and `templates/*.yml` in the workspace. |
+| `deskci_read_pipeline_file` | Reads a workspace pipeline YAML file. |
+| `deskci_validate_pipeline` | Validates the full pipeline (or an unsaved draft override) with DAG cycle checking. |
+| `deskci_write_pipeline_file` | Saves a `.yml` pipeline file inside the workspace and returns immediate validation status. |
+| `deskci_get_status` | Lists connected agents, capability tags, active locks, and recent build runs. |
+| `deskci_trigger_run` | Triggers a full or targeted (`--target` / `--from`) build on the running server. |
+| `deskci://docs/yaml-reference` | MCP Resource serving the live Markdown syntax reference. |
+| `deskci://schema` | MCP Resource serving the live JSON Schema. |

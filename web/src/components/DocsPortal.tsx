@@ -303,12 +303,12 @@ export const DocsPortal: React.FC = () => {
         <div className="docs-ai-box">
           <div className="docs-ai-head">
             <Bot size={15} className="brand-icon" />
-            <strong>For AI Assistants</strong>
+            <strong>AI Assistant &amp; MCP</strong>
           </div>
           <p className="muted small">
-            Copy the full spec or point your AI coding assistant at <code>/llms.txt</code> and{' '}
-            <code>/api/schema</code>.
+            Built-in Streamable HTTP MCP server runs right inside DeskCI:
           </p>
+          <code className="mcp-url-pill">{window.location.origin}/mcp</code>
           <button className="btn-primary small full-width" onClick={copyForAI}>
             {copiedAI ? <Check size={13} /> : <Copy size={13} />}{' '}
             {copiedAI ? 'Copied Full AI Spec!' : 'Copy Full Spec for AI'}
@@ -319,6 +319,9 @@ export const DocsPortal: React.FC = () => {
             </a>
             <a href="/api/schema" target="_blank" rel="noreferrer">
               /api/schema <ExternalLink size={11} />
+            </a>
+            <a href="/mcp" target="_blank" rel="noreferrer">
+              /mcp <ExternalLink size={11} />
             </a>
           </div>
         </div>

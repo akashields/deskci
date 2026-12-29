@@ -539,3 +539,9 @@ input, select { font-family: inherit; }
 .doc-table th, .doc-table td { text-align: left; padding: 8px 11px; border-bottom: 1px solid var(--border); line-height: 1.45; }
 .doc-table tr:last-child td { border-bottom: none; }
 .doc-table th { background: #12171f; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; }
+
+.mcp-url-pill {
+  display: block; padding: 6px 8px; border-radius: 6px; background: var(--surface);
+  border: 1px solid var(--border); color: var(--green); font-size: 11px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
