@@ -8,6 +8,7 @@ type RawPipeline struct {
 	Parameters        []ParameterSpec   `yaml:"parameters"`
 	Variables         map[string]string `yaml:"variables"`
 	Locks             map[string]int    `yaml:"locks"`
+	Tools             StringList        `yaml:"tools"`
 	Include           []string          `yaml:"include"`
 	Stages            []RawStage        `yaml:"stages"`
 }
@@ -40,6 +41,7 @@ type RawJobRef struct {
 	Locks            StringList        `yaml:"locks"`
 	Demands          StringList        `yaml:"demands"`
 	Inputs           StringList        `yaml:"inputs"`
+	Tools            StringList        `yaml:"tools"`
 	WorkingDirectory string            `yaml:"workingDirectory"`
 	TimeoutMinutes   int               `yaml:"timeoutMinutes"`
 	ContinueOnError  bool              `yaml:"continueOnError"`
@@ -72,6 +74,33 @@ type StepSpec struct {
 	Kubectl    *KubectlStep  `yaml:"kubectl,omitempty" json:"kubectl,omitempty"`
 	Publish    *ArtifactStep `yaml:"publish,omitempty" json:"publish,omitempty"`
 	Download   *ArtifactStep `yaml:"download,omitempty" json:"download,omitempty"`
+	Tool       *ToolStep     `yaml:"tool,omitempty" json:"tool,omitempty"`
+	Copy       *CopyStep     `yaml:"copy,omitempty" json:"copy,omitempty"`
+	Archive    *ArchiveStep  `yaml:"archive,omitempty" json:"archive,omitempty"`
+}
+
+// ToolStep prepends a directory (e.g. a freshly built tool or custom SDK folder)
+// to PATH for all subsequent steps in the current job (like ##vso[task.prependpath]).
+type ToolStep struct {
+	Path string `yaml:"path" json:"path"`
+}
+
+// CopyStep copies or moves files matching a glob/directory across platforms.
+type CopyStep struct {
+	Source      string `yaml:"source" json:"source"`
+	Target      string `yaml:"target" json:"target"`
+	Move        bool   `yaml:"move,omitempty" json:"move,omitempty"`
+	Flatten     bool   `yaml:"flatten,omitempty" json:"flatten,omitempty"`
+	CleanTarget bool   `yaml:"cleanTarget,omitempty" json:"cleanTarget,omitempty"`
+	Overwrite   *bool  `yaml:"overwrite,omitempty" json:"overwrite,omitempty"` // default true
+}
+
+// ArchiveStep creates a .zip archive from a folder or file glob using pure Go archive/zip.
+type ArchiveStep struct {
+	Source            string `yaml:"source" json:"source"`
+	Destination       string `yaml:"destination" json:"destination"`
+	IncludeRootFolder bool   `yaml:"includeRootFolder,omitempty" json:"includeRootFolder,omitempty"`
+	ReplaceExisting   *bool  `yaml:"replaceExisting,omitempty" json:"replaceExisting,omitempty"` // default true
 }
 
 type DockerStep struct {
@@ -164,6 +193,12 @@ func (s StepSpec) Kind() string {
 		return "publish"
 	case s.Download != nil:
 		return "download"
+	case s.Tool != nil:
+		return "tool"
+	case s.Copy != nil:
+		return "copy"
+	case s.Archive != nil:
+		return "archive"
 	default:
 		return "script"
 	}
@@ -200,6 +235,7 @@ type Pipeline struct {
 	ResolvedParams    map[string]any    `json:"resolvedParams"`
 	Variables         map[string]string `json:"variables"`
 	Locks             map[string]int    `json:"locks"`
+	ToolPaths         []string          `json:"tools,omitempty"`
 	Stages            []Stage           `json:"stages"`
 	Jobs              map[string]*Job   `json:"jobs"`
 	Order             []string          `json:"order"` // Topological order of job IDs
@@ -224,6 +260,7 @@ type Job struct {
 	Locks            []string          `json:"locks,omitempty"`
 	Demands          []string          `json:"demands,omitempty"`
 	Inputs           []string          `json:"inputs,omitempty"`
+	ToolPaths        []string          `json:"tools,omitempty"`
 	WorkingDirectory string            `json:"workingDirectory,omitempty"`
 	TimeoutMinutes   int               `json:"timeoutMinutes,omitempty"`
 	ContinueOnError  bool              `json:"continueOnError,omitempty"`

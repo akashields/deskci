@@ -1,10 +1,13 @@
 package runner
 
 import (
+	"archive/zip"
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -66,6 +69,15 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 
 	outputs := make(map[string]string)
 	var seqCounter atomic.Int64
+
+	// Seed job-scoped PATH prepends from pipeline + job tools: declarations
+	var prependPaths []string
+	for _, tp := range job.ToolPaths {
+		resolved := resolveToolDir(expandVars(tp, vars), wsDir)
+		if resolved != "" {
+			prependPaths = append(prependPaths, resolved)
+		}
+	}
 
 	// Buffered log batcher
 	var logMu sync.Mutex
@@ -165,7 +177,7 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 			stepCtx, stepCancel = context.WithTimeout(ctx, time.Duration(step.TimeoutMinutes)*time.Minute)
 		}
 
-		exitCode, stepErr := runSingleStep(stepCtx, job, i, step, wsDir, artDir, vars, outputs, emitLog, cb)
+		exitCode, stepErr := runSingleStep(stepCtx, job, i, step, wsDir, artDir, vars, outputs, &prependPaths, emitLog, cb)
 		if stepCancel != nil {
 			stepCancel()
 		}
@@ -215,6 +227,7 @@ func runSingleStep(
 	step pipeline.StepSpec,
 	wsDir, artDir string,
 	vars, outputs map[string]string,
+	prependPaths *[]string,
 	emitLog func(stepIdx int, stream, text string),
 	cb Callbacks,
 ) (int, error) {
@@ -245,6 +258,18 @@ func runSingleStep(
 	if step.Download != nil {
 		return runDownloadStep(ctx, job, stepIdx, step.Download, workDir, artDir, vars, emitLog)
 	}
+	// Built-in tool PATH prepend step
+	if step.Tool != nil {
+		return runToolStep(stepIdx, step.Tool, workDir, vars, prependPaths, emitLog)
+	}
+	// Built-in cross-platform copy/move step
+	if step.Copy != nil {
+		return runCopyStep(stepIdx, step.Copy, workDir, vars, emitLog)
+	}
+	// Built-in cross-platform zip archive step
+	if step.Archive != nil {
+		return runArchiveStep(stepIdx, step.Archive, workDir, vars, emitLog)
+	}
 
 	cmd, cmdDesc, err := buildExecCommand(step, workDir, vars)
 	if err != nil {
@@ -254,8 +279,11 @@ func runSingleStep(
 
 	emitLog(stepIdx, "system", fmt.Sprintf("▶ %s  [cwd: %s]", cmdDesc, workDir))
 
-	// Build environment: inherited OS env + run/job vars + step env
+	// Build environment: inherited OS env + prepended tool PATHs + run/job vars + step env
 	env := os.Environ()
+	if prependPaths != nil && len(*prependPaths) > 0 {
+		env = prependPathEnv(env, *prependPaths)
+	}
 	for k, v := range vars {
 		envKey := strings.ToUpper(strings.NewReplacer(".", "_", "-", "_").Replace(k))
 		env = append(env, envKey+"="+v)
@@ -327,6 +355,15 @@ func runSingleStep(
 						})
 					}
 					emitLog(stepIdx, stream, line)
+					continue
+				case "task.prependpath":
+					if vso.Value != "" {
+						resolved := resolveToolDir(vso.Value, workDir)
+						varsMu.Lock()
+						*prependPaths = append(*prependPaths, resolved)
+						varsMu.Unlock()
+						emitLog(stepIdx, "system", fmt.Sprintf("[path] prepended %s to PATH", resolved))
+					}
 					continue
 				}
 			}
@@ -498,7 +535,338 @@ func runDownloadStep(
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return 1, err
 	}
-	emitLog(stepIdx, "system", fmt.Sprintf("download(%s): ready at %s", name, dest))
+	// If already in the shared local artifacts dir, zero-copy!
+	if (name == "default" || name == "nupkg") && sameDir(dest, artDir) {
+		emitLog(stepIdx, "system", fmt.Sprintf("download(%s): ready locally at %s", name, dest))
+		return 0, nil
+	}
+	// Otherwise fetch matching artifacts from orchestrator HTTP store (supports remote/WSL agents & named content artifacts like query-xml)
+	if job.ServerURL == "" {
+		emitLog(stepIdx, "system", fmt.Sprintf("download(%s): directory ready at %s", name, dest))
+		return 0, nil
+	}
+	listURL := fmt.Sprintf("%s/api/runs/%s/artifacts", strings.TrimRight(job.ServerURL, "/"), job.RunID)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 1, fmt.Errorf("list artifacts: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return 1, fmt.Errorf("list artifacts: HTTP %d", resp.StatusCode)
+	}
+	var items []struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+		Size int64  `json:"size"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
+		return 1, err
+	}
+	downloaded := 0
+	for _, it := range items {
+		// Server stores named artifacts under dataDir/artifacts/<runID>/<name>/<file>
+		if name != "default" && it.Name == "store" && !strings.HasPrefix(it.Path, name+"/") {
+			continue
+		}
+		rel := it.Path
+		if strings.HasPrefix(rel, name+"/") {
+			rel = strings.TrimPrefix(rel, name+"/")
+		}
+		fileURL := fmt.Sprintf("%s/api/runs/%s/artifacts/%s/%s", strings.TrimRight(job.ServerURL, "/"), job.RunID, name, rel)
+		getReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+		getResp, err := http.DefaultClient.Do(getReq)
+		if err != nil || getResp.StatusCode >= 300 {
+			if getResp != nil {
+				getResp.Body.Close()
+			}
+			continue
+		}
+		outPath := filepath.Join(dest, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(outPath), 0o755)
+		f, ferr := os.Create(outPath)
+		if ferr != nil {
+			getResp.Body.Close()
+			return 1, ferr
+		}
+		_, _ = io.Copy(f, getResp.Body)
+		f.Close()
+		getResp.Body.Close()
+		downloaded++
+	}
+	emitLog(stepIdx, "system", fmt.Sprintf("download(%s): %d file(s) ready at %s", name, downloaded, dest))
+	return 0, nil
+}
+
+func resolveToolDir(p, baseDir string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if !filepath.IsAbs(p) && baseDir != "" {
+		p = filepath.Join(baseDir, p)
+	}
+	// If user passed a file path (e.g. tools/ilmerge/ILMerge.exe), use its parent directory
+	if info, err := os.Stat(p); err == nil && !info.IsDir() {
+		return filepath.Dir(p)
+	}
+	return p
+}
+
+func prependPathEnv(env []string, dirs []string) []string {
+	if len(dirs) == 0 {
+		return env
+	}
+	prefix := strings.Join(dirs, string(os.PathListSeparator))
+	out := make([]string, 0, len(env)+1)
+	found := false
+	for _, entry := range env {
+		idx := strings.IndexByte(entry, '=')
+		if idx > 0 && strings.EqualFold(entry[:idx], "PATH") {
+			key := entry[:idx]
+			val := entry[idx+1:]
+			if val != "" {
+				out = append(out, key+"="+prefix+string(os.PathListSeparator)+val)
+			} else {
+				out = append(out, key+"="+prefix)
+			}
+			found = true
+			continue
+		}
+		out = append(out, entry)
+	}
+	if !found {
+		out = append(out, "PATH="+prefix)
+	}
+	return out
+}
+
+func runToolStep(
+	stepIdx int,
+	tool *pipeline.ToolStep,
+	workDir string,
+	vars map[string]string,
+	prependPaths *[]string,
+	emitLog func(int, string, string),
+) (int, error) {
+	p := expandVars(tool.Path, vars)
+	dir := resolveToolDir(p, workDir)
+	if dir == "" {
+		return 1, fmt.Errorf("tool step requires a non-empty path")
+	}
+	if _, err := os.Stat(dir); err != nil {
+		emitLog(stepIdx, "stderr", fmt.Sprintf("tool path not found: %s", dir))
+		return 1, err
+	}
+	*prependPaths = append(*prependPaths, dir)
+	emitLog(stepIdx, "system", fmt.Sprintf("tool: prepended %s to PATH for subsequent steps", dir))
+	return 0, nil
+}
+
+func runCopyStep(
+	stepIdx int,
+	cp *pipeline.CopyStep,
+	workDir string,
+	vars map[string]string,
+	emitLog func(int, string, string),
+) (int, error) {
+	src := expandVars(cp.Source, vars)
+	if !filepath.IsAbs(src) {
+		src = filepath.Join(workDir, src)
+	}
+	dst := expandVars(cp.Target, vars)
+	if !filepath.IsAbs(dst) {
+		dst = filepath.Join(workDir, dst)
+	}
+	overwrite := true
+	if cp.Overwrite != nil {
+		overwrite = *cp.Overwrite
+	}
+	if cp.CleanTarget {
+		_ = os.RemoveAll(dst)
+	}
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return 1, err
+	}
+
+	count := 0
+	copyOne := func(from, to string) error {
+		if !overwrite {
+			if _, err := os.Stat(to); err == nil {
+				return nil
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+			return err
+		}
+		if cp.Move {
+			if err := os.Rename(from, to); err == nil {
+				count++
+				return nil
+			}
+		}
+		in, err := os.Open(from)
+		if err != nil {
+			return err
+		}
+		out, err := os.Create(to)
+		if err != nil {
+			in.Close()
+			return err
+		}
+		_, err = io.Copy(out, in)
+		in.Close()
+		out.Close()
+		if err != nil {
+			return err
+		}
+		if cp.Move {
+			_ = os.Remove(from)
+		}
+		count++
+		return nil
+	}
+
+	// Directory copy vs glob/file copy
+	if info, err := os.Stat(src); err == nil && info.IsDir() {
+		err = filepath.WalkDir(src, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() {
+				return nil
+			}
+			var targetFile string
+			if cp.Flatten {
+				targetFile = filepath.Join(dst, filepath.Base(p))
+			} else {
+				rel, _ := filepath.Rel(src, p)
+				targetFile = filepath.Join(dst, rel)
+			}
+			return copyOne(p, targetFile)
+		})
+		if err != nil {
+			return 1, err
+		}
+	} else {
+		matches, err := filepath.Glob(src)
+		if err != nil {
+			return 1, err
+		}
+		for _, m := range matches {
+			info, err := os.Stat(m)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if err := copyOne(m, filepath.Join(dst, filepath.Base(m))); err != nil {
+				return 1, err
+			}
+		}
+	}
+
+	verb := "copied"
+	if cp.Move {
+		verb = "moved"
+	}
+	emitLog(stepIdx, "system", fmt.Sprintf("%s %d file(s): %s -> %s", verb, count, src, dst))
+	return 0, nil
+}
+
+func runArchiveStep(
+	stepIdx int,
+	ar *pipeline.ArchiveStep,
+	workDir string,
+	vars map[string]string,
+	emitLog func(int, string, string),
+) (int, error) {
+	src := expandVars(ar.Source, vars)
+	if !filepath.IsAbs(src) {
+		src = filepath.Join(workDir, src)
+	}
+	dst := expandVars(ar.Destination, vars)
+	if !filepath.IsAbs(dst) {
+		dst = filepath.Join(workDir, dst)
+	}
+	replace := true
+	if ar.ReplaceExisting != nil {
+		replace = *ar.ReplaceExisting
+	}
+	if !replace {
+		if _, err := os.Stat(dst); err == nil {
+			emitLog(stepIdx, "system", fmt.Sprintf("archive: %s already exists (replaceExisting=false)", dst))
+			return 0, nil
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return 1, err
+	}
+	zipFile, err := os.Create(dst)
+	if err != nil {
+		return 1, err
+	}
+	zw := zip.NewWriter(zipFile)
+	filesAdded := 0
+
+	addFile := func(fullPath, entryName string) error {
+		f, err := os.Open(fullPath)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		w, err := zw.Create(filepath.ToSlash(entryName))
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(w, f); err != nil {
+			return err
+		}
+		filesAdded++
+		return nil
+	}
+
+	if info, err := os.Stat(src); err == nil && info.IsDir() {
+		rootName := filepath.Base(src)
+		err = filepath.WalkDir(src, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(src, p)
+			entry := rel
+			if ar.IncludeRootFolder {
+				entry = filepath.Join(rootName, rel)
+			}
+			return addFile(p, entry)
+		})
+		if err != nil {
+			zw.Close()
+			zipFile.Close()
+			return 1, err
+		}
+	} else {
+		matches, err := filepath.Glob(src)
+		if err != nil {
+			zw.Close()
+			zipFile.Close()
+			return 1, err
+		}
+		for _, m := range matches {
+			info, err := os.Stat(m)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			if err := addFile(m, filepath.Base(m)); err != nil {
+				zw.Close()
+				zipFile.Close()
+				return 1, err
+			}
+		}
+	}
+
+	if err := zw.Close(); err != nil {
+		zipFile.Close()
+		return 1, err
+	}
+	if err := zipFile.Close(); err != nil {
+		return 1, err
+	}
+	emitLog(stepIdx, "system", fmt.Sprintf("archive: created %s (%d files)", dst, filesAdded))
 	return 0, nil
 }
 

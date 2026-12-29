@@ -1057,6 +1057,10 @@ func (e *Engine) dispatchLocked() {
 			// Build full variables map for this job (run vars + stage vars + job vars + upstream job outputs)
 			jobVars := e.buildJobVariablesLocked(ar, spec)
 
+			// Combine pipeline-level tools and job-level tools for PATH prepending
+			combinedTools := append([]string(nil), ar.pipeline.ToolPaths...)
+			combinedTools = append(combinedTools, spec.ToolPaths...)
+
 			assignment := protocol.JobAssignment{
 				RunID:            runID,
 				BuildID:          ar.record.BuildID,
@@ -1070,6 +1074,7 @@ func (e *Engine) dispatchLocked() {
 				ArtifactsDir:     ar.record.ArtifactsDir,
 				ServerURL:        e.serverURL,
 				Variables:        jobVars,
+				ToolPaths:        combinedTools,
 				TimeoutMinutes:   spec.TimeoutMinutes,
 				Steps:            spec.Steps,
 			}

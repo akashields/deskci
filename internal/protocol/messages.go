@@ -67,6 +67,7 @@ type JobAssignment struct {
 	ArtifactsDir     string              `json:"artifactsDir"`
 	ServerURL        string              `json:"serverUrl"`
 	Variables        map[string]string   `json:"variables"`
+	ToolPaths        []string            `json:"toolPaths,omitempty"`
 	TimeoutMinutes   int                 `json:"timeoutMinutes"`
 	Steps            []pipeline.StepSpec `json:"steps"`
 }

@@ -1,10 +1,68 @@
 package runner
 
 import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/akashields/deskci/internal/pipeline"
 )
+
+func TestCopyArchiveAndToolSteps(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src-xml")
+	_ = os.MkdirAll(filepath.Join(srcDir, "groupA"), 0o755)
+	_ = os.WriteFile(filepath.Join(srcDir, "groupA", "1001.xml"), []byte("<q/>"), 0o644)
+
+	logs := func(int, string, string) {}
+
+	// Test copy (with cleanTarget)
+	dstDir := filepath.Join(dir, "out-xml")
+	code, err := runCopyStep(0, &pipeline.CopyStep{
+		Source:      srcDir,
+		Target:      dstDir,
+		CleanTarget: true,
+	}, dir, nil, logs)
+	if err != nil || code != 0 {
+		t.Fatalf("copy failed: code=%d err=%v", code, err)
+	}
+	if _, err := os.Stat(filepath.Join(dstDir, "groupA", "1001.xml")); err != nil {
+		t.Fatalf("expected copied file: %v", err)
+	}
+
+	// Test archive (.zip)
+	zipPath := filepath.Join(dir, "bundle", "queries.zip")
+	code, err = runArchiveStep(0, &pipeline.ArchiveStep{
+		Source:      dstDir,
+		Destination: zipPath,
+	}, dir, nil, logs)
+	if err != nil || code != 0 {
+		t.Fatalf("archive failed: code=%d err=%v", code, err)
+	}
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatalf("open zip: %v", err)
+	}
+	defer zr.Close()
+	if len(zr.File) != 1 || zr.File[0].Name != "groupA/1001.xml" {
+		t.Fatalf("unexpected zip entries: %+v", zr.File)
+	}
+
+	// Test tool step + PATH prepend
+	toolDir := filepath.Join(dir, "tools", "ilmerge")
+	_ = os.MkdirAll(toolDir, 0o755)
+	var prepended []string
+	code, err = runToolStep(0, &pipeline.ToolStep{Path: "tools/ilmerge"}, dir, nil, &prepended, logs)
+	if err != nil || code != 0 || len(prepended) != 1 {
+		t.Fatalf("tool step failed: code=%d err=%v prepended=%v", code, err, prepended)
+	}
+	env := prependPathEnv([]string{"PATH=/usr/bin"}, prepended)
+	if !strings.HasPrefix(env[0], "PATH="+toolDir) {
+		t.Fatalf("expected toolDir prepended to PATH, got %s", env[0])
+	}
+}
 
 func TestFormatCakeCommand(t *testing.T) {
 	vars := map[string]string{"Build.BuildNumber": "27.1.202612291"}

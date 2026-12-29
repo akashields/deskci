@@ -44,6 +44,7 @@
       "description": "Named concurrency limits (semaphores) to prevent shared-project bin/obj or DB collisions.",
       "additionalProperties": { "type": "integer", "minimum": 1 }
     },
+    "tools": { "$ref": "#/definitions/stringOrList", "description": "Directories prepended to PATH for all jobs (like ##vso[task.prependpath])." },
     "include": {
       "type": "array",
       "description": "Relative paths to modular stage/job YAML files merged into this root pipeline.",
@@ -99,6 +100,7 @@
         "locks": { "$ref": "#/definitions/stringOrList", "description": "Named locks acquired atomically before running." },
         "demands": { "$ref": "#/definitions/stringOrList", "description": "Agent capability requirements (e.g. os=windows, os=linux, tag=biztalk)." },
         "inputs": { "$ref": "#/definitions/stringOrList", "description": "File paths or globs (supports **). Unchanged inputs + upstream cache keys mark the job 'cached' instead of rebuilding (works on TFVC, Git, or plain folders)." },
+        "tools": { "$ref": "#/definitions/stringOrList", "description": "Directories prepended to PATH for all steps in this job." },
         "workingDirectory": { "type": "string" },
         "timeoutMinutes": { "type": "integer", "minimum": 1 },
         "continueOnError": { "type": "boolean" },
@@ -218,10 +220,42 @@
         },
         "download": {
           "type": "object",
-          "description": "Ensure an artifact is present locally.",
+          "description": "Ensure an artifact is present locally (downloads over HTTP for remote/WSL agents or named content artifacts).",
           "properties": {
             "name": { "type": "string", "default": "default" },
             "path": { "type": "string" }
+          }
+        },
+        "tool": {
+          "type": "object",
+          "description": "Prepend a tool directory (or parent directory of a file) to PATH for subsequent steps in the job.",
+          "required": ["path"],
+          "properties": {
+            "path": { "type": "string" }
+          }
+        },
+        "copy": {
+          "type": "object",
+          "description": "Cross-platform copy or move of files matching a directory, file, or glob.",
+          "required": ["source", "target"],
+          "properties": {
+            "source": { "type": "string" },
+            "target": { "type": "string" },
+            "move": { "type": "boolean" },
+            "flatten": { "type": "boolean" },
+            "cleanTarget": { "type": "boolean" },
+            "overwrite": { "type": "boolean", "default": true }
+          }
+        },
+        "archive": {
+          "type": "object",
+          "description": "Create a .zip archive from a folder or file glob using pure Go archive/zip.",
+          "required": ["source", "destination"],
+          "properties": {
+            "source": { "type": "string" },
+            "destination": { "type": "string" },
+            "includeRootFolder": { "type": "boolean" },
+            "replaceExisting": { "type": "boolean", "default": true }
           }
         }
       }

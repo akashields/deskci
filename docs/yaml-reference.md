@@ -240,19 +240,118 @@ Runs manifests (`files:`), Kustomize (`kustomize:`), rollouts (`rollout:`), or *
     kustomize: deploy/overlays/dev
 ```
 
-### Artifact Steps (`publish`, `download`)
-On same-machine local agents, artifacts targeting `default`/`nupkg` map directly to `artifactsDir` with zero network copy; remote/WSL agents transfer files over HTTP (`/api/runs/{id}/artifacts/...`).
-```yaml
-- name: Publish NuPkgs
-  publish:
-    name: nupkg
-    path: "artifacts/nupkg/Suite.Foundation.*.nupkg"
+### Artifact Steps (`publish`, `download`) — NuPkgs & Content Artifacts (e.g. Query XML)
+DeskCI supports **both** local zero-copy sharing and named HTTP artifacts without requiring a NuGet feed:
+- **Build-to-build internal `.nupkg`s (`name: nupkg` or `default`)**: Stored directly in `artifactsDir` (e.g., `<workspaceDir>\artifacts\nupkg`). Downstream jobs on the same machine read them immediately with zero copy (point `nuget.config` at `artifacts/nupkg`).
+- **Named content/deployment artifacts (e.g. grouped Query XMLs, installers)**: Any other `name:` (such as `query-xml`) is stored under `<dataDir>/artifacts/<runId>/<name>/` and served over HTTP (`/api/runs/{id}/artifacts/<name>/<file>`). Downstream jobs on **Windows or WSL/Linux** use `download:` to fetch them into any target directory (e.g., inside a Docker build context!).
 
-- name: Ensure NuPkgs Available
+```yaml
+# Example: Build QueryPacker tool once, pack individual query XMLs into group files, publish & archive
+- name: Add QueryPacker to PATH
+  tool:
+    path: artifacts/tools/QueryPacker  # Prepended to PATH for all subsequent steps in this job
+
+- name: Pack Query XML Groups
+  pwsh: QueryPacker.exe --in src/Data/Queries --out artifacts/query-xml
+
+- name: Publish Grouped Query XML Artifact
+  publish:
+    name: query-xml
+    path: "artifacts/query-xml/*.xml"
+
+- name: Copy Query XMLs to Installer Staging
+  copy:
+    source: artifacts/query-xml
+    target: artifacts/installer/queries
+    cleanTarget: true
+
+- name: Zip Query XML Bundle
+  archive:
+    source: artifacts/query-xml
+    destination: artifacts/query-xml-$(Build.BuildNumber).zip
+
+# Downstream job (even inside WSL for a Linux container build!)
+- name: Fetch Query XMLs for Container Context
   download:
-    name: nupkg
-    path: "artifacts/nupkg"
+    name: query-xml
+    path: artifacts/docker-context/queries
 ```
+
+### Tool PATH Steps (`tools:`, `tool:`, `##vso[task.prependpath]`)
+Prepend custom tools (e.g. `ilmerge`, `xsd.exe`, or a tool built earlier in the pipeline) to `PATH`—equivalent to Azure DevOps `##vso[task.prependpath]`:
+- **Pipeline- or job-level `tools:`** (applied before the first step runs):
+  ```yaml
+  tools:
+    - tools/ilmerge
+    - "C:/Program Files (x86)/Microsoft SDKs/Windows/v10.0A/bin/NETFX 4.8 Tools"
+  ```
+- **Step-level `tool:`** (useful after building a tool earlier in the job):
+  ```yaml
+  - name: Register Custom Tool
+    tool:
+      path: artifacts/tools/QueryPacker
+  ```
+- **Stdout directive**: `Write-Host "##vso[task.prependpath]C:\path\to\tool"` also works seamlessly for existing scripts!
+
+### Copy / Move Files (`copy`) & Zip Folders (`archive`)
+Cross-platform (pure Go) file copy/move and `.zip` creation with zero PowerShell version quirks:
+```yaml
+- name: Copy Grouped XMLs
+  copy:
+    source: artifacts/query-xml        # File, glob, or directory
+    target: staging/queries
+    move: false                        # Set true to move instead of copy
+    flatten: false                     # Set true to strip subdirectories
+    cleanTarget: true                  # Delete target folder before copying
+    overwrite: true                    # Default true
+
+- name: Zip Published App
+  archive:
+    source: artifacts/publish/Billing
+    destination: artifacts/zips/Billing.$(Build.BuildNumber).zip
+    includeRootFolder: false           # Default false
+    replaceExisting: true              # Default true
+```
+
+---
+
+## 5b. Content-Hash Input Caching (`inputs:`) — How It Works & Why It Matters
+
+DeskCI includes **VCS-agnostic content-hash caching** that works equally well on **TFVC, Git, or plain local folders**—without needing to query source control history.
+
+### How It Works
+When a job declares `inputs:` (file paths or globs, including `**`), DeskCI computes a deterministic **SHA-256 cache key** before queuing the job from:
+1. **Matched source file contents** (automatically skipping `bin/`, `obj/`, `.git/`, `.deskci/`, `node_modules/`, `artifacts/`, `packages/`).
+2. **The job's step definitions, variables, and working directory.**
+3. **The cache keys of all upstream `dependsOn` jobs** (if an upstream library changes, every downstream app automatically invalidates and rebuilds!).
+
+On a **cache hit** (found in SQLite `job_cache`):
+- The job is marked **`cached`** (teal badge in the DAG) in **~0s** without launching an agent process.
+- Saved `outputs:` variables are restored automatically.
+- Downstream jobs treat `cached` identically to `succeeded`.
+
+### Example: Skip Unchanged Query XML Packing & Libraries
+```yaml
+- job: PackQueryXml
+  inputs:
+    - "src/Data/Queries/**/*.xml"
+    - "src/Tools/QueryPacker/**/*.cs"
+    - "src/Tools/QueryPacker/QueryPacker.csproj"
+  steps:
+    - name: Build QueryPacker
+      pwsh: dotnet build src/Tools/QueryPacker/QueryPacker.csproj -c Release -o artifacts/tools/QueryPacker
+    - name: Add QueryPacker to PATH
+      tool:
+        path: artifacts/tools/QueryPacker
+    - name: Pack Query XMLs
+      pwsh: QueryPacker.exe --in src/Data/Queries --out artifacts/query-xml
+    - name: Publish Query XMLs
+      publish:
+        name: query-xml
+        path: "artifacts/query-xml/*.xml"
+```
+
+> **Tip:** To force a clean rebuild bypassing all cached jobs, pass `--no-cache` (`deskci run --no-cache`). Note: cached jobs skip execution, so make sure their output files already sit in your shared local `artifacts/` folder (or are published/retained) if downstream jobs read them from disk.
 
 ---
 
@@ -339,6 +438,10 @@ DeskCI agents automatically parse standard stdout directives and MSBuild/Roslyn 
   Write-Host "##vso[task.setvariable variable=PackageVersion;isOutput=true]$(Build.BuildNumber)"
   ```
   Downstream jobs that depend on this job receive `$(JobId.PackageVersion)`.
+- **Prepend a directory to `PATH` for subsequent steps in the job:**
+  ```powershell
+  Write-Host "##vso[task.prependpath]$(Build.SourcesDirectory)\tools\ilmerge"
+  ```
 - **Log structured warning or error (surfaced in the UI Issues panel):**
   ```powershell
   Write-Host "##vso[task.logissue type=warning]Deprecated target used"

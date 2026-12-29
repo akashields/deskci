@@ -83,6 +83,7 @@ func LoadWithOverrides(filePath string, paramOverrides map[string]any, fileOverr
 		ResolvedParams:    resolvedParams,
 		Variables:         cloneStringMap(merged.Variables),
 		Locks:             make(map[string]int, len(merged.Locks)),
+		ToolPaths:         cleanNonEmpty(substituteSlice(merged.Tools, resolvedParams)),
 		Jobs:              make(map[string]*Job),
 	}
 	if p.Name == "" {
@@ -238,6 +239,7 @@ func loadWithIncludes(absPath string, visited map[string]bool, readFile func(str
 				raw.Locks[k] = v
 			}
 		}
+		raw.Tools = appendUnique(raw.Tools, incRaw.Tools...)
 		// Rewrite relative template paths inside included stages so they resolve from incPath's dir
 		incDir := filepath.Dir(incPath)
 		for si := range incRaw.Stages {
@@ -348,6 +350,7 @@ func rawJobToJob(rj RawJobRef, stageID string, params map[string]any) *Job {
 		Locks:            cleanNonEmpty(substituteSlice(rj.Locks, params)),
 		Demands:          cleanNonEmpty(substituteSlice(rj.Demands, params)),
 		Inputs:           cleanNonEmpty(substituteSlice(rj.Inputs, params)),
+		ToolPaths:        cleanNonEmpty(substituteSlice(rj.Tools, params)),
 		WorkingDirectory: substituteString(rj.WorkingDirectory, params),
 		TimeoutMinutes:   rj.TimeoutMinutes,
 		ContinueOnError:  rj.ContinueOnError,
@@ -433,6 +436,23 @@ func rawJobToJob(rj RawJobRef, stageID string, params map[string]any) *Job {
 			a.Name = substituteString(a.Name, params)
 			a.Path = substituteString(a.Path, params)
 			s.Download = &a
+		}
+		if st.Tool != nil {
+			t := *st.Tool
+			t.Path = substituteString(t.Path, params)
+			s.Tool = &t
+		}
+		if st.Copy != nil {
+			c := *st.Copy
+			c.Source = substituteString(c.Source, params)
+			c.Target = substituteString(c.Target, params)
+			s.Copy = &c
+		}
+		if st.Archive != nil {
+			a := *st.Archive
+			a.Source = substituteString(a.Source, params)
+			a.Destination = substituteString(a.Destination, params)
+			s.Archive = &a
 		}
 		job.Steps[i] = s
 	}

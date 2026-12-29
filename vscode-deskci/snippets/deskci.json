@@ -169,6 +169,39 @@
       "$0"
     ]
   },
+  "DeskCI Tool Prepend PATH": {
+    "prefix": "deskci-tool",
+    "description": "Prepend a custom tool directory to PATH for subsequent steps in the job",
+    "body": [
+      "- name: ${1:Add Tool to PATH}",
+      "  tool:",
+      "    path: ${2:artifacts/tools/MyTool}",
+      "$0"
+    ]
+  },
+  "DeskCI Copy / Move Files": {
+    "prefix": "deskci-copy",
+    "description": "Cross-platform copy or move files matching a directory or glob",
+    "body": [
+      "- name: ${1:Copy Files}",
+      "  copy:",
+      "    source: ${2:artifacts/query-xml}",
+      "    target: ${3:staging/queries}",
+      "    cleanTarget: ${4|true,false|}",
+      "$0"
+    ]
+  },
+  "DeskCI Archive (Zip)": {
+    "prefix": "deskci-archive",
+    "description": "Create a .zip archive from a folder or file glob",
+    "body": [
+      "- name: ${1:Zip Folder}",
+      "  archive:",
+      "    source: ${2:artifacts/publish/MyApp}",
+      "    destination: ${3:artifacts/zips/MyApp.$(Build.BuildNumber).zip}",
+      "$0"
+    ]
+  },
   "DeskCI VSO Output Variable": {
     "prefix": "deskci-vso-var",
     "description": "Emit an Azure DevOps / DeskCI dynamic output variable",
