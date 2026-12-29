@@ -46,6 +46,7 @@ func (s *Server) registerMCPRoutes() {
 			"name":            "deskci",
 			"protocol":        "MCP Streamable HTTP (2025-03-26)",
 			"endpoint":        "/mcp",
+			"pipelinesDir":    s.engine.DefaultPipelinesDir(),
 			"workspace":       s.engine.DefaultWorkspaceDir(),
 			"pipelineFile":    s.engine.DefaultPipelineFile(),
 			"instructionsUrl": "/llms.txt",
@@ -230,6 +231,18 @@ func mcpToolDefinitions() []map[string]any {
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
+			"name":        "deskci_configure_paths",
+			"description": "Configures where DeskCI stores pipeline YAML files (pipelinesDir), the root pipelineFile, and/or the source code workspaceDir. Persists across restarts.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"pipelinesDir": map[string]any{"type": "string", "description": "Directory storing deskci.yml, pipelines/*.yml, and templates/*.yml."},
+					"pipelineFile": map[string]any{"type": "string", "description": "Optional root pipeline YAML filename or full path."},
+					"workspaceDir": map[string]any{"type": "string", "description": "Source code workspace root where builds execute."},
+				},
+			},
+		},
+		{
 			"name":        "deskci_trigger_run",
 			"description": "Triggers a DeskCI pipeline build against the running server (supports scoped --target / --from runs and parameter overrides).",
 			"inputSchema": map[string]any{
@@ -302,7 +315,7 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 		return string(b), false
 
 	case "deskci_read_pipeline_file":
-		full, err := s.resolveWorkspaceFile(strArg("path"))
+		full, err := s.resolvePipelineFile(strArg("path"))
 		if err != nil {
 			return err.Error(), true
 		}
@@ -319,7 +332,7 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 		}
 		overrides := map[string][]byte{}
 		if p := strArg("path"); p != "" {
-			full, err := s.resolveWorkspaceFile(p)
+			full, err := s.resolvePipelineFile(p)
 			if err != nil {
 				return err.Error(), true
 			}
@@ -343,7 +356,7 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 	case "deskci_write_pipeline_file":
 		rel := strArg("path")
 		content := strArg("content")
-		full, err := s.resolveWorkspaceFile(rel)
+		full, err := s.resolvePipelineFile(rel)
 		if err != nil {
 			return err.Error(), true
 		}
@@ -376,11 +389,30 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 		agents, _ := s.store.ListAgents()
 		runs, _ := s.store.ListRuns(10)
 		b, _ := json.MarshalIndent(map[string]any{
+			"pipelinesDir": s.engine.DefaultPipelinesDir(),
 			"workspace":    s.engine.DefaultWorkspaceDir(),
 			"pipelineFile": s.engine.DefaultPipelineFile(),
+			"dataDir":      s.store.DataDir(),
 			"agents":       agents,
 			"locks":        s.engine.LockSnapshots(),
 			"recentRuns":   runs,
+		}, "", "  ")
+		return string(b), false
+
+	case "deskci_configure_paths":
+		pDir := strArg("pipelinesDir")
+		if pDir != "" {
+			if err := os.MkdirAll(pDir, 0o755); err != nil {
+				return "cannot create pipelinesDir: " + err.Error(), true
+			}
+		}
+		if err := s.engine.UpdatePaths(pDir, strArg("pipelineFile"), strArg("workspaceDir"), true); err != nil {
+			return err.Error(), true
+		}
+		b, _ := json.MarshalIndent(map[string]any{
+			"pipelinesDir": s.engine.DefaultPipelinesDir(),
+			"pipelineFile": s.engine.DefaultPipelineFile(),
+			"workspaceDir": s.engine.DefaultWorkspaceDir(),
 		}, "", "  ")
 		return string(b), false
 

@@ -52,7 +52,7 @@ func main() {
 }
 
 func newUpCmd() *cobra.Command {
-	var file, workspace, dataDir, listen string
+	var file, pipelinesDir, workspace, dataDir, listen string
 	var workers int
 	var tags []string
 	var openBrowser, autoRun bool
@@ -61,14 +61,10 @@ func newUpCmd() *cobra.Command {
 		Use:   "up",
 		Short: "Start orchestrator + local worker agent + Web UI in one command",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			file = resolveDefaultPipeline(file)
-			if workspace == "" {
-				if file != "" {
-					workspace = filepath.Dir(file)
-				} else {
-					workspace, _ = os.Getwd()
-				}
+			if pipelinesDir == "" {
+				pipelinesDir = os.Getenv("DESKCI_PIPELINES_DIR")
 			}
+			file, pipelinesDir, workspace = resolveStartupPaths(file, pipelinesDir, workspace)
 			if dataDir == "" {
 				dataDir = filepath.Join(workspace, ".deskci")
 			}
@@ -79,8 +75,14 @@ func newUpCmd() *cobra.Command {
 			}
 			defer st.Close()
 
+			// Apply persisted settings when CLI flags were not explicitly supplied
+			file, pipelinesDir, workspace = applySavedPathSettings(cmd, st, file, pipelinesDir, workspace)
+
 			serverURL := "http://" + normalizeClientHost(listen)
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
+			if pipelinesDir != "" {
+				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
+			}
 			srv := server.New(st, eng)
 
 			httpSrv := &http.Server{
@@ -92,7 +94,7 @@ func newUpCmd() *cobra.Command {
 			defer stop()
 
 			go func() {
-				log.Printf("DeskCI UI & API listening on %s (pipeline: %s)", serverURL, file)
+				log.Printf("DeskCI UI & API listening on %s (pipelines: %s | workspace: %s)", serverURL, eng.DefaultPipelinesDir(), eng.DefaultWorkspaceDir())
 				if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 					log.Fatalf("server error: %v", err)
 				}
@@ -131,7 +133,8 @@ func newUpCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to deskci.yml pipeline file")
-	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Workspace root directory")
+	cmd.Flags().StringVar(&pipelinesDir, "pipelines-dir", "", "Directory storing pipeline YAML files (default: directory of --file or workspace; env: DESKCI_PIPELINES_DIR)")
+	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Source code workspace root directory")
 	cmd.Flags().StringVar(&dataDir, "data", "", "Data directory for SQLite DB & logs (default <workspace>/.deskci)")
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:5050", "HTTP listen address (use 0.0.0.0:5050 for LAN agents)")
 	cmd.Flags().IntVar(&workers, "workers", 4, "Number of concurrent local worker slots")
@@ -142,20 +145,16 @@ func newUpCmd() *cobra.Command {
 }
 
 func newServerCmd() *cobra.Command {
-	var file, workspace, dataDir, listen string
+	var file, pipelinesDir, workspace, dataDir, listen string
 
 	cmd := &cobra.Command{
 		Use:   "server",
 		Short: "Run the standalone DeskCI orchestrator server & Web UI",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			file = resolveDefaultPipeline(file)
-			if workspace == "" {
-				if file != "" {
-					workspace = filepath.Dir(file)
-				} else {
-					workspace, _ = os.Getwd()
-				}
+			if pipelinesDir == "" {
+				pipelinesDir = os.Getenv("DESKCI_PIPELINES_DIR")
 			}
+			file, pipelinesDir, workspace = resolveStartupPaths(file, pipelinesDir, workspace)
 			if dataDir == "" {
 				dataDir = filepath.Join(workspace, ".deskci")
 			}
@@ -166,8 +165,13 @@ func newServerCmd() *cobra.Command {
 			}
 			defer st.Close()
 
+			file, pipelinesDir, workspace = applySavedPathSettings(cmd, st, file, pipelinesDir, workspace)
+
 			serverURL := "http://" + normalizeClientHost(listen)
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
+			if pipelinesDir != "" {
+				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
+			}
 			srv := server.New(st, eng)
 
 			httpSrv := &http.Server{Addr: listen, Handler: srv.Handler()}
@@ -175,7 +179,7 @@ func newServerCmd() *cobra.Command {
 			defer stop()
 
 			go func() {
-				log.Printf("DeskCI server listening on %s (Web UI: %s)", listen, serverURL)
+				log.Printf("DeskCI server listening on %s (Web UI: %s | pipelines: %s | workspace: %s)", listen, serverURL, eng.DefaultPipelinesDir(), eng.DefaultWorkspaceDir())
 				if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 					log.Fatalf("server error: %v", err)
 				}
@@ -189,7 +193,8 @@ func newServerCmd() *cobra.Command {
 	}
 
 	cmd.Flags().StringVarP(&file, "file", "f", "", "Default deskci.yml pipeline file")
-	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Default workspace directory")
+	cmd.Flags().StringVar(&pipelinesDir, "pipelines-dir", "", "Directory storing pipeline YAML files (default: directory of --file or workspace; env: DESKCI_PIPELINES_DIR)")
+	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Default source code workspace directory")
 	cmd.Flags().StringVar(&dataDir, "data", "", "Data directory for SQLite DB & logs")
 	cmd.Flags().StringVar(&listen, "listen", "0.0.0.0:5050", "HTTP listen address")
 	return cmd
@@ -382,6 +387,63 @@ func watchRun(serverURL, runID string) error {
 		}
 	}
 	return sc.Err()
+}
+
+func resolveStartupPaths(file, pipelinesDir, workspace string) (string, string, string) {
+	if pipelinesDir != "" {
+		pipelinesDir, _ = filepath.Abs(pipelinesDir)
+		_ = os.MkdirAll(pipelinesDir, 0o755)
+		if file == "" {
+			for _, c := range []string{"deskci.yml", "deskci.yaml"} {
+				cand := filepath.Join(pipelinesDir, c)
+				if _, err := os.Stat(cand); err == nil {
+					file = cand
+					break
+				}
+			}
+			if file == "" {
+				file = filepath.Join(pipelinesDir, "deskci.yml")
+			}
+		} else if !filepath.IsAbs(file) {
+			file = filepath.Join(pipelinesDir, file)
+		}
+	} else {
+		file = resolveDefaultPipeline(file)
+		if file != "" {
+			pipelinesDir = filepath.Dir(file)
+		}
+	}
+	if workspace == "" {
+		if file != "" && pipelinesDir == filepath.Dir(file) {
+			workspace = filepath.Dir(file)
+		} else {
+			workspace, _ = os.Getwd()
+		}
+	}
+	workspace, _ = filepath.Abs(workspace)
+	if pipelinesDir == "" {
+		pipelinesDir = workspace
+	}
+	return file, pipelinesDir, workspace
+}
+
+func applySavedPathSettings(cmd *cobra.Command, st *store.Store, file, pipelinesDir, workspace string) (string, string, string) {
+	if !cmd.Flags().Changed("pipelines-dir") && os.Getenv("DESKCI_PIPELINES_DIR") == "" && !cmd.Flags().Changed("file") {
+		if saved, _ := st.GetSetting("pipelines_dir"); saved != "" {
+			pipelinesDir = saved
+		}
+	}
+	if !cmd.Flags().Changed("file") && !cmd.Flags().Changed("pipelines-dir") {
+		if saved, _ := st.GetSetting("pipeline_file"); saved != "" {
+			file = saved
+		}
+	}
+	if !cmd.Flags().Changed("workspace") {
+		if saved, _ := st.GetSetting("workspace_dir"); saved != "" {
+			workspace = saved
+		}
+	}
+	return file, pipelinesDir, workspace
 }
 
 func resolveDefaultPipeline(file string) string {

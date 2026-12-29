@@ -8,6 +8,7 @@ import type {
   PipelineMetaResponse,
   RunDetailResponse,
   RunRecord,
+  StorageSettings,
 } from './types';
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -56,6 +57,13 @@ export const api = {
       body: JSON.stringify({ drained }),
     }),
   listLocks: () => jsonFetch<LockSnapshot[]>('/api/locks'),
+  getSettings: () => jsonFetch<StorageSettings>('/api/settings'),
+  updateSettings: (payload: { pipelinesDir?: string; pipelineFile?: string; workspaceDir?: string }) =>
+    jsonFetch<StorageSettings>('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
   listEditorFiles: () => jsonFetch<EditorFileInfo[]>('/api/editor/files'),
   readEditorFile: (path: string) =>
     jsonFetch<{ path: string; content: string; hasMatrix: boolean }>(

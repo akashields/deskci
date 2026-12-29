@@ -102,8 +102,10 @@ func (s *Server) registerRoutes() {
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":       "ok",
+		"pipelinesDir": s.engine.DefaultPipelinesDir(),
 		"pipelineFile": s.engine.DefaultPipelineFile(),
 		"workspaceDir": s.engine.DefaultWorkspaceDir(),
+		"dataDir":      s.store.DataDir(),
 		"time":         time.Now().UTC(),
 	})
 }

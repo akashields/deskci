@@ -55,31 +55,39 @@ type activeRun struct {
 }
 
 type Engine struct {
-	mu           sync.Mutex
-	store        *store.Store
-	serverURL    string
-	defaultFile  string
-	defaultWS    string
-	runs         map[string]*activeRun
-	agents       map[string]*connectedAgent
-	lockCaps     map[string]int
-	lockHolders  map[string]map[string]bool // lockName -> set of "runID:jobID"
-	subsMu       sync.RWMutex
-	subscribers  map[chan protocol.UIEvent]string // chan -> optional runID filter
+	mu                  sync.Mutex
+	store               *store.Store
+	serverURL           string
+	defaultFile         string
+	defaultPipelinesDir string
+	defaultWS           string
+	runs                map[string]*activeRun
+	agents              map[string]*connectedAgent
+	lockCaps            map[string]int
+	lockHolders         map[string]map[string]bool // lockName -> set of "runID:jobID"
+	subsMu              sync.RWMutex
+	subscribers         map[chan protocol.UIEvent]string // chan -> optional runID filter
 }
 
 func NewEngine(st *store.Store, serverURL, defaultFile, defaultWS string) *Engine {
 	_ = st.MarkAllAgentsOffline()
+	pDir := ""
+	if defaultFile != "" {
+		pDir = filepath.Dir(defaultFile)
+	} else {
+		pDir = defaultWS
+	}
 	return &Engine{
-		store:       st,
-		serverURL:   strings.TrimRight(serverURL, "/"),
-		defaultFile: defaultFile,
-		defaultWS:   defaultWS,
-		runs:        make(map[string]*activeRun),
-		agents:      make(map[string]*connectedAgent),
-		lockCaps:    make(map[string]int),
-		lockHolders: make(map[string]map[string]bool),
-		subscribers: make(map[chan protocol.UIEvent]string),
+		store:               st,
+		serverURL:           strings.TrimRight(serverURL, "/"),
+		defaultFile:         defaultFile,
+		defaultPipelinesDir: pDir,
+		defaultWS:           defaultWS,
+		runs:                make(map[string]*activeRun),
+		agents:              make(map[string]*connectedAgent),
+		lockCaps:            make(map[string]int),
+		lockHolders:         make(map[string]map[string]bool),
+		subscribers:         make(map[chan protocol.UIEvent]string),
 	}
 }
 
@@ -90,11 +98,84 @@ func (e *Engine) SetServerURL(u string) {
 }
 
 func (e *Engine) DefaultPipelineFile() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	return e.defaultFile
 }
 
-func (e *Engine) DefaultWorkspaceDir() string {
+func (e *Engine) DefaultPipelinesDir() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.defaultPipelinesDir != "" {
+		return e.defaultPipelinesDir
+	}
+	if e.defaultFile != "" {
+		return filepath.Dir(e.defaultFile)
+	}
 	return e.defaultWS
+}
+
+func (e *Engine) DefaultWorkspaceDir() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.defaultWS
+}
+
+// UpdatePaths updates the configured pipeline storage dir, root pipeline file, and/or
+// source workspace dir at runtime and persists them in SQLite when persist=true.
+func (e *Engine) UpdatePaths(pipelinesDir, pipelineFile, workspaceDir string, persist bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if strings.TrimSpace(pipelinesDir) != "" {
+		abs, err := filepath.Abs(strings.TrimSpace(pipelinesDir))
+		if err != nil {
+			return fmt.Errorf("invalid pipelinesDir: %w", err)
+		}
+		e.defaultPipelinesDir = abs
+		if persist {
+			_ = e.store.SetSetting("pipelines_dir", abs)
+		}
+		// If caller didn't specify a custom pipelineFile, point to deskci.yml inside the new pipelinesDir
+		if strings.TrimSpace(pipelineFile) == "" {
+			candidate := filepath.Join(abs, "deskci.yml")
+			e.defaultFile = candidate
+			if persist {
+				_ = e.store.SetSetting("pipeline_file", candidate)
+			}
+		}
+	}
+	if strings.TrimSpace(pipelineFile) != "" {
+		pf := strings.TrimSpace(pipelineFile)
+		if !filepath.IsAbs(pf) && e.defaultPipelinesDir != "" {
+			pf = filepath.Join(e.defaultPipelinesDir, pf)
+		}
+		abs, err := filepath.Abs(pf)
+		if err != nil {
+			return fmt.Errorf("invalid pipelineFile: %w", err)
+		}
+		e.defaultFile = abs
+		if strings.TrimSpace(pipelinesDir) == "" {
+			e.defaultPipelinesDir = filepath.Dir(abs)
+			if persist {
+				_ = e.store.SetSetting("pipelines_dir", e.defaultPipelinesDir)
+			}
+		}
+		if persist {
+			_ = e.store.SetSetting("pipeline_file", abs)
+		}
+	}
+	if strings.TrimSpace(workspaceDir) != "" {
+		abs, err := filepath.Abs(strings.TrimSpace(workspaceDir))
+		if err != nil {
+			return fmt.Errorf("invalid workspaceDir: %w", err)
+		}
+		e.defaultWS = abs
+		if persist {
+			_ = e.store.SetSetting("workspace_dir", abs)
+		}
+	}
+	return nil
 }
 
 // Subscribe registers a listener channel for real-time UI/CLI events.
@@ -133,7 +214,7 @@ func (e *Engine) broadcast(evt protocol.UIEvent) {
 func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 	pFile := req.PipelineFile
 	if pFile == "" {
-		pFile = e.defaultFile
+		pFile = e.DefaultPipelineFile()
 	}
 	if pFile == "" {
 		return nil, fmt.Errorf("no pipeline file specified")
@@ -145,7 +226,7 @@ func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 
 	wsDir := req.WorkspaceDir
 	if wsDir == "" {
-		wsDir = e.defaultWS
+		wsDir = e.DefaultWorkspaceDir()
 	}
 	if wsDir == "" {
 		wsDir = filepath.Dir(absFile)

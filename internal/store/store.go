@@ -155,6 +155,11 @@ func (s *Store) migrate() error {
 		last_rev INTEGER NOT NULL
 	);
 
+	CREATE TABLE IF NOT EXISTS settings (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL
+	);
+
 	CREATE TABLE IF NOT EXISTS runs (
 		id TEXT PRIMARY KEY,
 		build_id INTEGER NOT NULL,
@@ -271,6 +276,22 @@ func (s *Store) NextRevision(key string) (int, error) {
 func (s *Store) NextBuildID() (int64, error) {
 	rev, err := s.NextRevision("__global_build_id__")
 	return int64(rev), err
+}
+
+func (s *Store) GetSetting(key string) (string, error) {
+	var val string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return val, err
+}
+
+func (s *Store) SetSetting(key, value string) error {
+	_, err := s.db.Exec(`
+		INSERT INTO settings (key, value) VALUES (?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
 }
 
 func (s *Store) CreateRun(r *RunRecord, jobs []JobRunRecord) error {

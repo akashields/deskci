@@ -232,6 +232,10 @@ DeskCI agents automatically parse standard stdout directives and MSBuild/Roslyn 
 # All-in-one local workstation mode (orchestrator + 4 worker slots + Web UI)
 deskci up -f deskci.yml --workers 4 --open
 
+# Store pipeline YAML files separately from your TFVC/Git source workspace
+deskci up --pipelines-dir C:\Users\alex\deskci-pipelines --workspace C:\TFS\Main --workers 4 --open
+# (Also configurable via DESKCI_PIPELINES_DIR, PUT /api/settings, or the Editor sidebar gear icon)
+
 # Standalone server bound for LAN / WSL agents
 deskci server -f deskci.yml --listen 0.0.0.0:5050
 
@@ -291,7 +295,8 @@ Point any HTTP-capable MCP client at your running DeskCI instance:
 | `deskci_read_pipeline_file` | Reads a workspace pipeline YAML file. |
 | `deskci_validate_pipeline` | Validates the full pipeline (or an unsaved draft override) with DAG cycle checking. |
 | `deskci_write_pipeline_file` | Saves a `.yml` pipeline file inside the workspace and returns immediate validation status. |
-| `deskci_get_status` | Lists connected agents, capability tags, active locks, and recent build runs. |
+| `deskci_get_status` | Lists connected agents, capability tags, active locks, storage paths, and recent build runs. |
+| `deskci_configure_paths` | Configures `pipelinesDir` (pipeline YAML storage), `pipelineFile`, and `workspaceDir` at runtime. |
 | `deskci_trigger_run` | Triggers a full or targeted (`--target` / `--from`) build on the running server. |
 | `deskci://docs/yaml-reference` | MCP Resource serving the live Markdown syntax reference. |
 | `deskci://schema` | MCP Resource serving the live JSON Schema. |

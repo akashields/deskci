@@ -75,4 +75,36 @@ func TestMCPStreamableHTTP(t *testing.T) {
 	if !strings.Contains(string(rb), "DeskCI YAML Pipeline Reference") {
 		t.Fatalf("expected YAML reference markdown in resource read, got %s", string(rb))
 	}
+
+	// 5. deskci_configure_paths -> move pipeline storage to a separate directory from source workspace
+	sepPipelines := filepath.Join(dir, "external-pipelines")
+	cfgParams, _ := json.Marshal(map[string]any{
+		"name":      "deskci_configure_paths",
+		"arguments": map[string]any{"pipelinesDir": sepPipelines},
+	})
+	cfgResp := callMCP(mcpRequest{JSONRPC: "2.0", ID: 5, Method: "tools/call", Params: cfgParams})
+	if cfgResp.Error != nil {
+		t.Fatalf("configure_paths error: %+v", cfgResp.Error)
+	}
+	if eng.DefaultPipelinesDir() != sepPipelines || eng.DefaultWorkspaceDir() != dir {
+		t.Fatalf("expected pipelinesDir=%s workspaceDir=%s, got pipelinesDir=%s workspaceDir=%s",
+			sepPipelines, dir, eng.DefaultPipelinesDir(), eng.DefaultWorkspaceDir())
+	}
+
+	// Write deskci.yml into the new external pipelines directory via MCP
+	writeParams, _ := json.Marshal(map[string]any{
+		"name": "deskci_write_pipeline_file",
+		"arguments": map[string]any{
+			"path":    "deskci.yml",
+			"content": "name: External Storage\nstages:\n  - stage: Build\n    jobs:\n      - job: ExtJob\n        steps: [{ pwsh: echo ext }]\n",
+		},
+	})
+	wResp := callMCP(mcpRequest{JSONRPC: "2.0", ID: 6, Method: "tools/call", Params: writeParams})
+	wb, _ := json.Marshal(wResp.Result)
+	if !strings.Contains(string(wb), `\"valid\": true`) || !strings.Contains(string(wb), `"isError":false`) {
+		t.Fatalf("expected valid write into separate pipelinesDir, got %s", string(wb))
+	}
+	if _, err := os.Stat(filepath.Join(sepPipelines, "deskci.yml")); err != nil {
+		t.Fatalf("expected deskci.yml written inside external pipelinesDir: %v", err)
+	}
 }

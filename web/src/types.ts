@@ -151,6 +151,13 @@ export interface EditorFileInfo {
   hasMatrix: boolean;
 }
 
+export interface StorageSettings {
+  pipelinesDir: string;
+  pipelineFile: string;
+  workspaceDir: string;
+  dataDir: string;
+}
+
 export interface DraftValidationResponse {
   valid: boolean;
   error?: string;

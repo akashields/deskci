@@ -22,10 +22,44 @@ type EditorFileInfo struct {
 
 func (s *Server) registerEditorRoutes() {
 	s.mux.HandleFunc("GET /api/schema", s.handleGetSchema)
+	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	s.mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
 	s.mux.HandleFunc("GET /api/editor/files", s.handleListEditorFiles)
 	s.mux.HandleFunc("GET /api/editor/file", s.handleReadEditorFile)
 	s.mux.HandleFunc("PUT /api/editor/file", s.handleWriteEditorFile)
 	s.mux.HandleFunc("POST /api/editor/validate", s.handleValidateDraft)
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pipelinesDir": s.engine.DefaultPipelinesDir(),
+		"pipelineFile": s.engine.DefaultPipelineFile(),
+		"workspaceDir": s.engine.DefaultWorkspaceDir(),
+		"dataDir":      s.store.DataDir(),
+	})
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PipelinesDir string `json:"pipelinesDir"`
+		PipelineFile string `json:"pipelineFile"`
+		WorkspaceDir string `json:"workspaceDir"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.PipelinesDir != "" {
+		if err := os.MkdirAll(body.PipelinesDir, 0o755); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("cannot create pipelinesDir: %v", err))
+			return
+		}
+	}
+	if err := s.engine.UpdatePaths(body.PipelinesDir, body.PipelineFile, body.WorkspaceDir, true); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.handleGetSettings(w, r)
 }
 
 func (s *Server) handleGetSchema(w http.ResponseWriter, r *http.Request) {
@@ -33,12 +67,12 @@ func (s *Server) handleGetSchema(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(DeskCISchemaJSON)
 }
 
-func (s *Server) resolveWorkspaceFile(rel string) (string, error) {
-	ws := s.engine.DefaultWorkspaceDir()
-	if ws == "" {
-		return "", fmt.Errorf("no workspace configured")
+func (s *Server) resolvePipelineFile(rel string) (string, error) {
+	base := s.engine.DefaultPipelinesDir()
+	if base == "" {
+		return "", fmt.Errorf("no pipelines directory configured")
 	}
-	wsAbs, err := filepath.Abs(ws)
+	baseAbs, err := filepath.Abs(base)
 	if err != nil {
 		return "", err
 	}
@@ -46,11 +80,11 @@ func (s *Server) resolveWorkspaceFile(rel string) (string, error) {
 	if cleanRel == "" || cleanRel == "." || filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
 		return "", fmt.Errorf("invalid relative file path: %q", rel)
 	}
-	full := filepath.Join(wsAbs, cleanRel)
-	// Confirm full path stays inside workspace root
-	checkRel, err := filepath.Rel(wsAbs, full)
+	full := filepath.Join(baseAbs, cleanRel)
+	// Confirm full path stays inside pipelinesDir root
+	checkRel, err := filepath.Rel(baseAbs, full)
 	if err != nil || strings.HasPrefix(checkRel, "..") {
-		return "", fmt.Errorf("path escapes workspace root")
+		return "", fmt.Errorf("path escapes pipelines storage directory")
 	}
 	return full, nil
 }
@@ -60,11 +94,11 @@ func (s *Server) handleListEditorFiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) collectEditorFiles() []EditorFileInfo {
-	ws := s.engine.DefaultWorkspaceDir()
-	if ws == "" {
+	base := s.engine.DefaultPipelinesDir()
+	if base == "" {
 		return []EditorFileInfo{}
 	}
-	wsAbs, _ := filepath.Abs(ws)
+	wsAbs, _ := filepath.Abs(base)
 	rootFileAbs := ""
 	if df := s.engine.DefaultPipelineFile(); df != "" {
 		rootFileAbs, _ = filepath.Abs(df)
@@ -127,7 +161,7 @@ func (s *Server) collectEditorFiles() []EditorFileInfo {
 
 func (s *Server) handleReadEditorFile(w http.ResponseWriter, r *http.Request) {
 	rel := r.URL.Query().Get("path")
-	full, err := s.resolveWorkspaceFile(rel)
+	full, err := s.resolvePipelineFile(rel)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -153,7 +187,7 @@ func (s *Server) handleWriteEditorFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	full, err := s.resolveWorkspaceFile(body.Path)
+	full, err := s.resolvePipelineFile(body.Path)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -197,7 +231,7 @@ func (s *Server) handleValidateDraft(w http.ResponseWriter, r *http.Request) {
 
 	overrides := map[string][]byte{}
 	if body.Path != "" {
-		if full, err := s.resolveWorkspaceFile(body.Path); err == nil {
+		if full, err := s.resolvePipelineFile(body.Path); err == nil {
 			overrides[full] = []byte(body.Content)
 		}
 	}
