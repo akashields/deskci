@@ -1,6 +1,6 @@
 # DeskCI YAML Pipeline Reference & AI Authoring Guide
 
-> **For AI Assistants:** DeskCI is a local-first, VCS-agnostic (TFVC, Git, or plain folders) distributed build orchestrator modeled after Azure DevOps Pipelines. Use this guide and the JSON Schema (`/api/schema` or `deskci schema`) to author valid `deskci.yml` pipelines, modular `include:` files, and reusable `template:` + `matrix:` files. Always validate generated pipelines with `deskci validate -f deskci.yml`.
+> **For AI Assistants:** DeskCI is a local-first, VCS-agnostic (TFVC, Git, or plain folders) distributed build orchestrator modeled after Azure DevOps Pipelines. Use this guide and the JSON Schema (`/api/schema` or `deskci schema`) to author valid `deskci.yml` pipelines, modular `include:` files, and reusable `template:` + `matrix:` files. Always validate generated pipelines with `deskci validate -f deskci.yml` (or the `deskci_validate_pipeline` MCP tool).
 
 ---
 
@@ -9,34 +9,68 @@
 A DeskCI pipeline is a **Directed Acyclic Graph (DAG)** of:
 `Pipeline (deskci.yml)` → `Stages` → `Jobs` → `Steps`
 
-- **Single Root Entry Point per Pipeline:** Each pipeline has a root `deskci.yml` (which can pull in modular `pipelines/*.yml` via `include:` and reusable job blueprints via `template:`).
-- **Centralized `~/.deskci` Home & Multi-Pipeline Registry:** By default, DeskCI stores its SQLite database, logs, and managed pipeline YAML folders under `~/.deskci/pipelines/<slug>/`—keeping local build configs out of TFVC/Git until you choose otherwise. Register multiple pipelines (e.g., `Suite - Dev`, `Suite - Main`, `Suite - Hotfix 27.1`, or separate projects), point each at its own **Source Workspace Folder** (`C:\TFS\Dev` vs. `C:\TFS\Hotfix-27.1`), set **Pipeline Variable Overrides** (`Major`, `Minor`), and **Clone** pipelines in one click as branches drift over time.
+- **Single Root Entry Point per Pipeline:** Each registered pipeline has one root `deskci.yml` (which can pull in modular `pipelines/*.yml` via `include:` and reusable job blueprints via `template:`).
+- **Centralized Multi-Pipeline Home (`~/.deskci`):** One DeskCI server and agent pool manages all of your local branches and projects without requiring local build YAML to be checked into source control.
 - **Fine-Grained Parallelism:** `dependsOn` works at **both** Stage and Job levels. If a job in Stage B declares explicit `dependsOn: [Lib_Domain]` (a job in Stage A), it starts **immediately** when `Lib_Domain` succeeds without waiting for unrelated jobs in Stage A. If a job omits `dependsOn`, it automatically waits on all jobs in its stage's upstream stages.
-- **Collision-Free Local Parallelism:** Multiple local agents share the developer's working tree (no multi-GB copying). Use `locks:` (named semaphores) to serialize any two jobs that touch the same shared `.csproj`/`.vbproj` (`bin/`/`obj/`), NuGet restore, or LocalDB.
-- **Failure Handling:** By default, independent branches continue running when one job fails, while only transitive downstream dependents are marked `skipped`. Developers fix the bug and click **Retry Failed & Downstream** without rebuilding already-passed jobs.
+- **Collision-Free Local Parallelism:** Multiple local agents share the pipeline's source working tree (no multi-GB copying). Use `locks:` (named semaphores) to serialize any two jobs that touch the same shared `.csproj`/`.vbproj` (`bin/`/`obj/`), NuGet restore, or LocalDB.
+- **Failure Handling:** By default, independent branches continue running when one job fails, while only transitive downstream dependents are marked `skipped`. Fix the bug and click **Retry Failed & Downstream** without rebuilding already-passed jobs.
 
 ---
 
-## 2. Root Pipeline Schema (`deskci.yml`)
+## 2. Multi-Pipeline Registry, `~/.deskci` Storage & Branch Workflows
+
+Unlike cloud CI where `azure-pipelines.yml` must live inside the repository root, local TFVC and multi-repo workflows often benefit from keeping local build definitions **outside source control** while pointing at different source folders on disk (`C:\TFS\Dev`, `C:\TFS\Main`, `C:\TFS\Hotfix-27.1`).
+
+### Centralized `~/.deskci` Directory Layout
+By default (overridable via `--data` or `DESKCI_HOME`), DeskCI centralizes all state under your user profile:
+
+```text
+C:\Users\<you>\.deskci\
+  ├── deskci.db                         # SQLite registry (pipelines, settings, build revisions, run history)
+  ├── logs\<run-id>\                    # Streaming append-only JSONL step logs
+  └── pipelines\                        # Managed YAML folders (configurable in Settings -> Central Pipelines Storage Root)
+        ├── enterprise-suite-dev\       # deskci.yml + pipelines/*.yml + templates/*.yml
+        ├── enterprise-suite-hotfix\    # Cloned YAML copy that can evolve/drift independently
+        └── auth-microservice\          # Separate codebase pipeline
+```
+
+### Anatomy of a Registered Pipeline
+Each entry in the top-bar **Pipeline Switcher** pairs four things:
+1. **Pipeline Name & Slug:** Friendly label (e.g., `Suite (Dev)`, `Suite (Hotfix 27.1)`).
+2. **Pipeline YAML Storage Folder (`pipelinesDir`):** Defaults to `~/.deskci/pipelines/<slug>/` (managed automatically), or can point to a custom external directory / Git repo if you choose to version-control `deskci.yml`.
+3. **Source Code Workspace Folder (`workspaceDir`):** Where builds execute (`$(Build.SourcesDirectory)`) and where the `.NET` workspace scanner inspects `.sln`/`.csproj`/`.cake` files. You can update this path anytime via the **Pencil (Edit Pipeline)** icon if you move or remap a folder.
+4. **Pipeline Variable Overrides:** Key/value overrides (e.g., `Major=28, Minor=0` on `Dev` vs. `Major=27, Minor=1` on `Hotfix`). Overrides are merged **before** rendering `buildNumberFormat`, so each branch produces its own build version stream (`28.0.202612281` vs. `27.1.202612281`) with independent daily `$(Rev:r)` counters.
+
+### Common Multi-Branch & Multi-Project Patterns
+| Scenario | Recommended Setup in DeskCI |
+| :--- | :--- |
+| **`Dev` vs. `Hotfix` / `Release` (codebases drift over time)** | Select `Dev` in the top bar → click **Clone** → keep **"Copy YAML files into a separate folder"** checked → set Source Workspace to `C:\TFS\Hotfix-27.1` and adjust `Major`/`Minor` variable overrides. Both YAML trees can now evolve independently as `Dev` adds/removes projects. |
+| **Two checkouts with identical structure** | Click **Clone** → **uncheck** *"Copy YAML files"* → point at the second checkout folder. Edits to the shared YAML immediately apply to both profiles. |
+| **Unrelated project / microservice** | Click **`+` (New Pipeline)** in the top bar → enter Name and Source Workspace Folder. DeskCI scaffolds a starter `deskci.yml` under `~/.deskci/pipelines/<slug>/` automatically. |
+| **Viewing runs across projects** | Use the **`Current` / `All`** toggle at the top of the **Build Runs** sidebar to focus on the active pipeline or monitor runs across every registered pipeline. |
+
+---
+
+## 3. Root Pipeline Schema (`deskci.yml`)
 
 ```yaml
-name: Enterprise .NET Suite                     # Display name in UI/CLI
-buildNumberFormat: "27.1.$(Date:yyyyMMdd)$(Rev:r)" # Azure DevOps-style run version
-artifactsDir: artifacts/nupkg                   # Shared local/HTTP artifact directory
+name: Enterprise .NET Suite                        # Default display name
+buildNumberFormat: "$(Major).$(Minor).$(Date:yyyyMMdd)$(Rev:r)" # Azure DevOps-style run version
+artifactsDir: artifacts/nupkg                      # Shared local/HTTP artifact directory (relative to workspaceDir)
 
 parameters:
   - name: configuration
     displayName: Build Configuration
-    type: string                                # string | boolean | number
+    type: string                                   # string | boolean | number
     default: Debug
-    values: [Debug, Release]                    # Optional enum choices (renders dropdown in UI)
+    values: [Debug, Release]                       # Optional enum choices (renders dropdown in UI)
   - name: runTests
     displayName: Run Unit Tests
     type: boolean
     default: true
 
 variables:
-  Major: "27"
+  Major: "27"                                      # Overridable per registered pipeline (e.g. Dev=28, Hotfix=27)
   Minor: "1"
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
 
@@ -46,7 +80,7 @@ locks:
   shared-common-proj: 1
   localdb-tests: 2
 
-# Merge modular stage/job YAML files into this single root pipeline
+# Merge modular stage/job YAML files (resolved relative to this YAML file)
 include:
   - pipelines/domains.yml
   - pipelines/apps.yml
@@ -64,7 +98,7 @@ stages:
 
 ---
 
-## 3. Stages & Jobs Reference
+## 4. Stages & Jobs Reference
 
 ### Stage Properties
 | Key | Type | Required | Description |
@@ -85,7 +119,7 @@ stages:
 | `locks` | `string \| string[]` | No | Named locks acquired atomically before leasing the job (deadlock-free). |
 | `demands` | `string \| string[]` | No | Agent routing rules: `os=windows`, `os=linux`, `arch=amd64`, `tag=biztalk`, `dotnet=10.0.405`, or bare tag `vs2022`. |
 | `condition` | `string` | No | Job execution condition (`true`, `false`, `eq(a,b)`, `ne(a,b)`). |
-| `workingDirectory` | `string` | No | Relative to workspace root (or absolute). |
+| `workingDirectory` | `string` | No | Relative to the pipeline's `workspaceDir` (or absolute). |
 | `timeoutMinutes` | `int` | No | Kills the entire process tree if exceeded. |
 | `continueOnError` | `bool` | No | Reserved for non-blocking jobs. |
 | `variables` | `map[string]string` | No | Job-scoped variables (also injected as env vars). |
@@ -93,7 +127,7 @@ stages:
 
 ---
 
-## 4. Step Types
+## 5. Step Types
 
 Every step supports common keys: `name`, `condition`, `workingDirectory`, `env` (`map[string]string`), `timeoutMinutes`, and `continueOnError`. Specify **one** execution type per step:
 
@@ -137,9 +171,9 @@ On same-machine local agents, artifacts targeting `default`/`nupkg` map directly
 
 ---
 
-## 5. Scaling to 70+ Apps: `include:`, `template:`, & `matrix:`
+## 6. Scaling to 70+ Apps: `include:`, `template:`, & `matrix:`
 
-Avoid copy-pasting 70 verbose job blocks. Split layers into modular files (`include:`) and define each layer with a reusable template + compact `matrix:` table.
+Avoid copy-pasting 70 verbose job blocks. Split layers into modular files (`include:`) and define each layer with a reusable template + compact `matrix:` table (editable as a spreadsheet in the Web UI **Editor → Matrix Table** mode).
 
 ### Modular Include (`pipelines/domains.yml`)
 ```yaml
@@ -179,11 +213,13 @@ steps:
 
 ---
 
-## 6. Expressions, Variables & Build Numbering
+## 7. Expressions, Variables & Build Numbering
 
-### Compile-Time vs. Run-Time Syntax
+### Compile-Time vs. Run-Time Syntax & Precedence
 - **`${{ parameters.foo }}`**: Expanded when loading/validating `deskci.yml` (before scheduling). Works in job IDs, `dependsOn`, `locks`, `demands`, `condition`, and step commands.
-- **`$(VarName)`**: Expanded at execution time by the agent (case-insensitive). Also injected into child process environment variables (dots/hyphens normalized to `UPPER_SNAKE_CASE`, e.g., `BUILD_BUILDNUMBER`, `DESKCI_ARTIFACTSDIR`).
+- **`$(VarName)`**: Expanded at execution time by the agent (case-insensitive). Variable precedence (highest wins):
+  `Step env:` → `Job variables:` → `Stage variables:` → `Registered Pipeline Variable Overrides` → `Root YAML variables:`.
+- Variables are also injected into child process environment variables (dots/hyphens normalized to `UPPER_SNAKE_CASE`, e.g., `BUILD_BUILDNUMBER`, `DESKCI_ARTIFACTSDIR`).
 
 ### Built-In Run-Time Variables
 | Variable | Environment Variable | Description |
@@ -191,9 +227,9 @@ steps:
 | `$(Build.BuildNumber)` | `BUILD_BUILDNUMBER` | Rendered build number (e.g. `27.1.202612281`). |
 | `$(Build.BuildId)` | `BUILD_BUILDID` | Monotonically increasing integer run ID. |
 | `$(Build.Rev)` | `BUILD_REV` | Daily revision counter for the current build number prefix. |
-| `$(Build.SourcesDirectory)` | `BUILD_SOURCESDIRECTORY` | Workspace root path (after agent `--path-map`). |
-| `$(DeskCI.Workspace)` | `DESKCI_WORKSPACE` | Workspace root path. |
-| `$(DeskCI.ArtifactsDir)` | `DESKCI_ARTIFACTSDIR` | Resolved artifacts directory (e.g. `C:\src\artifacts\nupkg`). |
+| `$(Build.SourcesDirectory)` | `BUILD_SOURCESDIRECTORY` | Pipeline's source workspace path (after agent `--path-map`). |
+| `$(DeskCI.Workspace)` | `DESKCI_WORKSPACE` | Pipeline's source workspace path. |
+| `$(DeskCI.ArtifactsDir)` | `DESKCI_ARTIFACTSDIR` | Resolved artifacts directory (e.g. `C:\TFS\Dev\artifacts\nupkg`). |
 | `$(System.ArtifactsDirectory)` | `SYSTEM_ARTIFACTSDIRECTORY` | Azure DevOps-compatible alias for `DeskCI.ArtifactsDir`. |
 | `$(DeskCI.JobId)` | `DESKCI_JOBID` | Current job ID. |
 | `$(DeskCI.StageId)` | `DESKCI_STAGEID` | Current stage ID. |
@@ -202,7 +238,7 @@ steps:
 ### Build Number Format Tokens (`buildNumberFormat`)
 - `$(Date:yyyyMMdd)` — Supports `.NET` date tokens (`yyyy`, `yy`, `MM`, `dd`, `HH`, `mm`, `ss`).
 - `$(Rev:r)`, `$(Rev:rr)`, `$(Rev:rrr)` — 1-based counter persisted in SQLite, automatically resetting to `1` whenever the rendered date/prefix changes.
-- `$(Major)`, `$(Minor)` — Any top-level `variables:` entry.
+- `$(Major)`, `$(Minor)` — Resolved from pipeline variable overrides or top-level YAML `variables:`.
 - Example: `"$(Major).$(Minor).$(Date:yyyyMMdd)$(Rev:r)"` → `27.1.202612281`, `27.1.202612282`, and `27.1.202612291` the next day.
 
 ### Conditions (`condition:`)
@@ -210,7 +246,7 @@ Supported values: `true`, `false`, `succeeded()`, `failed()`, `always()`, `eq(a,
 
 ---
 
-## 7. Azure DevOps `##vso[...]` Commands & Compiler Issues
+## 8. Azure DevOps `##vso[...]` Commands & Compiler Issues
 
 DeskCI agents automatically parse standard stdout directives and MSBuild/Roslyn diagnostics:
 - **Set dynamic variable (same job or downstream jobs):**
@@ -227,18 +263,20 @@ DeskCI agents automatically parse standard stdout directives and MSBuild/Roslyn 
 
 ---
 
-## 8. CLI Commands & Multi-Agent Recipes
+## 9. CLI Commands, Settings & Multi-Agent Recipes
 
 ```powershell
-# All-in-one local workstation mode (orchestrator + 4 worker slots + Web UI)
-deskci up -f deskci.yml --workers 4 --open
+# Launch DeskCI using your centralized ~/.deskci registry (from any directory!)
+deskci up --workers 4 --open
 
-# Store pipeline YAML files separately from your TFVC/Git source workspace
-deskci up --pipelines-dir C:\Users\alex\deskci-pipelines --workspace C:\TFS\Main --workers 4 --open
-# (Also configurable via DESKCI_PIPELINES_DIR, the Web UI Settings page, PUT /api/config, or the deskci_configure_paths MCP tool)
+# Or import/run a specific pipeline file & workspace on first launch
+deskci up -f C:\pipelines\suite\deskci.yml --workspace C:\TFS\Dev --workers 4 --open
+
+# Override central DeskCI home (default ~/.deskci; env: DESKCI_HOME)
+deskci up --data D:\DeskCIHome --workers 4 --open
 
 # Standalone server bound for LAN / WSL agents
-deskci server -f deskci.yml --listen 0.0.0.0:5050
+deskci server --listen 0.0.0.0:5050
 
 # Join extra Windows agents with capability tags
 deskci agent run --server http://127.0.0.1:5050 --name win-biztalk --slots 2 --tags vs2022,biztalk,msbuild
@@ -246,9 +284,12 @@ deskci agent run --server http://127.0.0.1:5050 --name win-biztalk --slots 2 --t
 # Join a WSL / Linux agent with Windows-to-WSL path mapping
 ./deskci-linux-amd64 agent run --server http://<win-host>:5050 --name wsl-1 --slots 2 --path-map "C:\TFS=/mnt/c/TFS"
 
-# Trigger targeted or downstream-impact builds from CLI
+# Trigger targeted or downstream-impact builds against the active pipeline
 deskci run --target App_BillingWeb,App_OrderPortal
 deskci run --from Lib_Data --param configuration=Release --fail-fast
+
+# Stop DeskCI: press Ctrl+C in its terminal, or from another PowerShell prompt:
+Stop-Process -Name deskci
 
 # Validate YAML & DAG acyclicity without running anything
 deskci validate -f deskci.yml
@@ -257,18 +298,21 @@ deskci validate -f deskci.yml
 deskci schema -o deskci.schema.json
 ```
 
+Global settings (such as **Central Pipelines Storage Root** under `~/.deskci/pipelines`) can also be viewed, edited, and reset to startup defaults on the Web UI **Settings** tab (`GET/PUT /api/config`).
+
 ---
 
-## 9. Best Practices Checklist for Authoring .NET Pipelines
+## 10. Best Practices Checklist for Authoring .NET Pipelines
 
 1. **Prevent `bin/`/`obj/` collisions:** If two `.sln` files share a `.csproj`/`.vbproj` and build in parallel on the same workstation, either extract the shared project into an upstream job + build downstream with `--no-dependencies`, OR tag both jobs with the same `locks: [shared-proj-name]`.
 2. **Use `exclusive: true` on Cake steps:** Let DeskCI schedule the DAG across parallel slots instead of letting each Cake invocation rebuild upstream dependencies redundantly.
 3. **Route legacy vs. modern workloads with `demands:`:** Tag Windows-only legacy jobs (`.NET Framework`, WebForms `aspnet_compiler`, BizTalk `.btproj`) with `demands: [os=windows, tag=vs2022]` while allowing modern `.NET 10` jobs to run on any Windows or WSL/Linux agent.
-4. **Always validate before running:** Run `deskci validate` (or check the Web UI **Editor → Live DAG Preview**) to verify zero dependency cycles and zero unknown job references.
+4. **Clone pipelines when branches diverge:** Use the top-bar **Clone** button to give `Hotfix` or `Release` branches their own snapshot of `deskci.yml` + `Major`/`Minor` variable overrides while `Dev` continues to evolve.
+5. **Always validate before running:** Run `deskci validate` (or check the Web UI **Editor → Live DAG Preview**) to verify zero dependency cycles and zero unknown job references.
 
 ---
 
-## 10. Built-In MCP Server (Connect Your AI Assistant)
+## 11. Built-In MCP Server (Connect Your AI Assistant)
 
 Every running DeskCI server (`deskci up` or `deskci server`) automatically exposes a **Streamable HTTP MCP** endpoint at **`/mcp`**—no separate process required!
 
@@ -289,15 +333,16 @@ Point any HTTP-capable MCP client at your running DeskCI instance:
 ### Exposed MCP Tools & Resources
 | Tool / Resource | Purpose |
 | :--- | :--- |
+| `deskci_list_pipelines` | Lists all registered pipelines (`Dev`, `Main`, `Hotfix`, other repos), their YAML folders, `workspaceDir` paths, variable overrides, and active pipeline ID. |
 | `deskci_get_syntax_guide` | Returns this complete YAML reference guide. |
 | `deskci_get_schema` | Returns the canonical JSON Schema for `deskci.yml`. |
-| `deskci_scan_dotnet_workspace` | Scans `.sln`, `.slnx`, `.csproj`, `.vbproj`, `.btproj`, and `*.cake` files; detects `<ProjectReference>`s, `1.0.0-*` internal NuPkgs, Cake targets, and **shared projects across multiple solutions** (lock candidates). |
-| `deskci_list_pipeline_files` | Lists `deskci.yml`, `pipelines/*.yml`, and `templates/*.yml` in the workspace. |
-| `deskci_read_pipeline_file` | Reads a workspace pipeline YAML file. |
-| `deskci_validate_pipeline` | Validates the full pipeline (or an unsaved draft override) with DAG cycle checking. |
-| `deskci_write_pipeline_file` | Saves a `.yml` pipeline file inside the workspace and returns immediate validation status. |
+| `deskci_scan_dotnet_workspace` | Scans a pipeline's `workspaceDir` (optional `pipelineId`, `subdir`, `filter`) for `.sln`, `.slnx`, `.csproj`, `.vbproj`, `.btproj`, and `*.cake` files; detects `<ProjectReference>`s, `1.0.0-*` internal NuPkgs, Cake targets, and **shared projects across multiple solutions** (lock candidates). |
+| `deskci_list_pipeline_files` | Lists `deskci.yml`, `pipelines/*.yml`, and `templates/*.yml` for a pipeline (optional `pipelineId`). |
+| `deskci_read_pipeline_file` | Reads a pipeline YAML file (optional `pipelineId`). |
+| `deskci_validate_pipeline` | Validates the full pipeline (or an unsaved draft override) with DAG cycle checking (optional `pipelineId`). |
+| `deskci_write_pipeline_file` | Saves a `.yml` file inside the pipeline's storage folder and returns immediate validation status (optional `pipelineId`). |
 | `deskci_get_status` | Lists connected agents, capability tags, active locks, storage paths, and recent build runs. |
-| `deskci_configure_paths` | Configures `pipelinesDir` (pipeline YAML storage), `pipelineFile`, and `workspaceDir` at runtime. |
-| `deskci_trigger_run` | Triggers a full or targeted (`--target` / `--from`) build on the running server. |
+| `deskci_configure_paths` | Updates default `pipelinesDir`, `pipelineFile`, or `workspaceDir` at runtime. |
+| `deskci_trigger_run` | Triggers a full or targeted (`--target` / `--from`) build for `pipelineId` (or the active pipeline). |
 | `deskci://docs/yaml-reference` | MCP Resource serving the live Markdown syntax reference. |
 | `deskci://schema` | MCP Resource serving the live JSON Schema. |
