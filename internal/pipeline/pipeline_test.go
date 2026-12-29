@@ -166,3 +166,25 @@ stages:
 		t.Fatalf("expected cycle error, got: %v", err)
 	}
 }
+
+func TestLoadWithInMemoryOverride(t *testing.T) {
+	dir := t.TempDir()
+	incFile := filepath.Join(dir, "extra.yml")
+	if err := os.WriteFile(incFile, []byte("stages:\n  - stage: Extra\n    jobs:\n      - job: ExtraJob\n        steps: [{ pwsh: echo ok }]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rootFile := filepath.Join(dir, "anvil.yml")
+	if err := os.WriteFile(rootFile, []byte("name: OverrideTest\ninclude: [extra.yml]\nstages:\n  - stage: Base\n    jobs:\n      - job: BaseJob\n        steps: [{ pwsh: echo base }]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Override extra.yml in memory to add a second job without touching disk
+	draft := []byte("stages:\n  - stage: Extra\n    jobs:\n      - job: ExtraJob\n        steps: [{ pwsh: echo ok }]\n      - job: DraftJob\n        dependsOn: [BaseJob]\n        steps: [{ pwsh: echo draft }]\n")
+	p, err := LoadWithOverrides(rootFile, nil, map[string][]byte{incFile: draft})
+	if err != nil {
+		t.Fatalf("LoadWithOverrides failed: %v", err)
+	}
+	if len(p.Jobs) != 3 || p.Jobs["DraftJob"] == nil {
+		t.Fatalf("expected 3 jobs including DraftJob, got %d", len(p.Jobs))
+	}
+}

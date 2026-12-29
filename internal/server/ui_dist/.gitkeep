@@ -1,1 +1,0 @@
-# Keeps ui_dist directory present for //go:embed before running npm run build in web/

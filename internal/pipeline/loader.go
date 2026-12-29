@@ -16,12 +16,31 @@ var paramExprRe = regexp.MustCompile(`\$\{\{\s*(?:parameters\.)?([A-Za-z0-9_.-]+
 // Load parses a root anvil.yml file, processes modular includes, expands templates/matrices,
 // applies parameter overrides, and validates the resulting DAG.
 func Load(filePath string, paramOverrides map[string]any) (*Pipeline, error) {
+	return LoadWithOverrides(filePath, paramOverrides, nil)
+}
+
+// LoadWithOverrides behaves like Load but substitutes in-memory file contents for any
+// absolute file paths present in fileOverrides (used for live unsaved editor validation).
+func LoadWithOverrides(filePath string, paramOverrides map[string]any, fileOverrides map[string][]byte) (*Pipeline, error) {
 	absPath, err := filepath.Abs(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("resolve pipeline path: %w", err)
 	}
 
-	merged, err := loadWithIncludes(absPath, map[string]bool{})
+	normOverrides := make(map[string][]byte, len(fileOverrides))
+	for k, v := range fileOverrides {
+		if ak, err := filepath.Abs(k); err == nil {
+			normOverrides[strings.ToLower(filepath.Clean(ak))] = v
+		}
+	}
+	readFile := func(p string) ([]byte, error) {
+		if data, ok := normOverrides[strings.ToLower(filepath.Clean(p))]; ok {
+			return data, nil
+		}
+		return os.ReadFile(p)
+	}
+
+	merged, err := loadWithIncludes(absPath, map[string]bool{}, readFile)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +140,7 @@ func Load(filePath string, paramOverrides map[string]any) (*Pipeline, error) {
 		}
 
 		for _, rj := range rs.Jobs {
-			expandedJobs, err := expandJobRef(rj, baseDir, stageID, resolvedParams)
+			expandedJobs, err := expandJobRef(rj, baseDir, stageID, resolvedParams, readFile)
 			if err != nil {
 				return nil, fmt.Errorf("stage %q: %w", stageID, err)
 			}
@@ -159,7 +178,7 @@ func Load(filePath string, paramOverrides map[string]any) (*Pipeline, error) {
 	return p, nil
 }
 
-func loadWithIncludes(absPath string, visited map[string]bool) (*RawPipeline, error) {
+func loadWithIncludes(absPath string, visited map[string]bool, readFile func(string) ([]byte, error)) (*RawPipeline, error) {
 	clean := filepath.Clean(absPath)
 	if visited[clean] {
 		return nil, fmt.Errorf("circular include detected: %s", clean)
@@ -167,7 +186,7 @@ func loadWithIncludes(absPath string, visited map[string]bool) (*RawPipeline, er
 	visited[clean] = true
 	defer delete(visited, clean)
 
-	data, err := os.ReadFile(clean)
+	data, err := readFile(clean)
 	if err != nil {
 		return nil, fmt.Errorf("read pipeline file %s: %w", clean, err)
 	}
@@ -192,7 +211,7 @@ func loadWithIncludes(absPath string, visited map[string]bool) (*RawPipeline, er
 		if !filepath.IsAbs(incPath) {
 			incPath = filepath.Join(dir, inc)
 		}
-		incRaw, err := loadWithIncludes(incPath, visited)
+		incRaw, err := loadWithIncludes(incPath, visited, readFile)
 		if err != nil {
 			return nil, fmt.Errorf("include %q from %s: %w", inc, filepath.Base(clean), err)
 		}
@@ -236,7 +255,7 @@ func loadWithIncludes(absPath string, visited map[string]bool) (*RawPipeline, er
 	return &raw, nil
 }
 
-func expandJobRef(rj RawJobRef, baseDir, stageID string, pipelineParams map[string]any) ([]*Job, error) {
+func expandJobRef(rj RawJobRef, baseDir, stageID string, pipelineParams map[string]any, readFile func(string) ([]byte, error)) ([]*Job, error) {
 	if rj.Template == "" {
 		return []*Job{rawJobToJob(rj, stageID, pipelineParams)}, nil
 	}
@@ -245,7 +264,7 @@ func expandJobRef(rj RawJobRef, baseDir, stageID string, pipelineParams map[stri
 	if !filepath.IsAbs(tmplPath) {
 		tmplPath = filepath.Join(baseDir, tmplPath)
 	}
-	tmplBytes, err := os.ReadFile(tmplPath)
+	tmplBytes, err := readFile(tmplPath)
 	if err != nil {
 		return nil, fmt.Errorf("read template %q: %w", rj.Template, err)
 	}

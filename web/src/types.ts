@@ -144,3 +144,19 @@ export interface ArtifactItem {
   path: string;
   size: number;
 }
+
+export interface EditorFileInfo {
+  path: string;
+  kind: 'root' | 'include' | 'template' | 'yaml';
+  hasMatrix: boolean;
+}
+
+export interface DraftValidationResponse {
+  valid: boolean;
+  error?: string;
+  pipelineName?: string;
+  stages?: StageInfo[];
+  jobs?: JobRunRecord[];
+  locks?: Record<string, number>;
+  order?: string[];
+}

@@ -43,6 +43,7 @@ func main() {
 		newAgentCmd(),
 		newRunCmd(),
 		newValidateCmd(),
+		newSchemaCmd(),
 	)
 
 	if err := root.Execute(); err != nil {
@@ -315,6 +316,27 @@ func newValidateCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to anvil.yml")
 	cmd.Flags().StringSliceVarP(&params, "param", "p", nil, "Parameter override (key=value)")
+	return cmd
+}
+
+func newSchemaCmd() *cobra.Command {
+	var outFile string
+	cmd := &cobra.Command{
+		Use:   "schema",
+		Short: "Output the JSON Schema for anvil.yml (for VS Code / Rider / Visual Studio autocomplete)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if outFile != "" {
+				if err := os.WriteFile(outFile, server.AnvilSchemaJSON, 0o644); err != nil {
+					return err
+				}
+				fmt.Printf("Wrote schema to %s\n", outFile)
+				return nil
+			}
+			_, err := os.Stdout.Write(server.AnvilSchemaJSON)
+			return err
+		},
+	}
+	cmd.Flags().StringVarP(&outFile, "out", "o", "", "Write schema to file instead of stdout")
 	return cmd
 }
 

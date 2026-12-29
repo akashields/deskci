@@ -1,6 +1,8 @@
 import type {
   AgentRecord,
   ArtifactItem,
+  DraftValidationResponse,
+  EditorFileInfo,
   LockSnapshot,
   LogEntry,
   PipelineMetaResponse,
@@ -54,6 +56,23 @@ export const api = {
       body: JSON.stringify({ drained }),
     }),
   listLocks: () => jsonFetch<LockSnapshot[]>('/api/locks'),
+  listEditorFiles: () => jsonFetch<EditorFileInfo[]>('/api/editor/files'),
+  readEditorFile: (path: string) =>
+    jsonFetch<{ path: string; content: string; hasMatrix: boolean }>(
+      `/api/editor/file?path=${encodeURIComponent(path)}`
+    ),
+  writeEditorFile: (path: string, content: string) =>
+    jsonFetch<{ saved: boolean; path: string; hasMatrix: boolean }>('/api/editor/file', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, content }),
+    }),
+  validateDraft: (path: string, content: string) =>
+    jsonFetch<DraftValidationResponse>('/api/editor/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, content }),
+    }),
 };
 
 export function formatDuration(start?: string, end?: string): string {

@@ -1,0 +1,246 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/akashields/anvil/internal/pipeline"
+	"github.com/akashields/anvil/internal/store"
+)
+
+type EditorFileInfo struct {
+	Path      string `json:"path"`      // Relative slash path inside workspace
+	Kind      string `json:"kind"`      // root | include | template | yaml
+	HasMatrix bool   `json:"hasMatrix"` // True if file contains a matrix: block
+}
+
+func (s *Server) registerEditorRoutes() {
+	s.mux.HandleFunc("GET /api/schema", s.handleGetSchema)
+	s.mux.HandleFunc("GET /api/editor/files", s.handleListEditorFiles)
+	s.mux.HandleFunc("GET /api/editor/file", s.handleReadEditorFile)
+	s.mux.HandleFunc("PUT /api/editor/file", s.handleWriteEditorFile)
+	s.mux.HandleFunc("POST /api/editor/validate", s.handleValidateDraft)
+}
+
+func (s *Server) handleGetSchema(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/schema+json")
+	_, _ = w.Write(AnvilSchemaJSON)
+}
+
+func (s *Server) resolveWorkspaceFile(rel string) (string, error) {
+	ws := s.engine.DefaultWorkspaceDir()
+	if ws == "" {
+		return "", fmt.Errorf("no workspace configured")
+	}
+	wsAbs, err := filepath.Abs(ws)
+	if err != nil {
+		return "", err
+	}
+	cleanRel := filepath.Clean(filepath.FromSlash(strings.TrimSpace(rel)))
+	if cleanRel == "" || cleanRel == "." || filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
+		return "", fmt.Errorf("invalid relative file path: %q", rel)
+	}
+	full := filepath.Join(wsAbs, cleanRel)
+	// Confirm full path stays inside workspace root
+	checkRel, err := filepath.Rel(wsAbs, full)
+	if err != nil || strings.HasPrefix(checkRel, "..") {
+		return "", fmt.Errorf("path escapes workspace root")
+	}
+	return full, nil
+}
+
+func (s *Server) handleListEditorFiles(w http.ResponseWriter, r *http.Request) {
+	ws := s.engine.DefaultWorkspaceDir()
+	if ws == "" {
+		writeJSON(w, http.StatusOK, []EditorFileInfo{})
+		return
+	}
+	wsAbs, _ := filepath.Abs(ws)
+	rootFileAbs := ""
+	if df := s.engine.DefaultPipelineFile(); df != "" {
+		rootFileAbs, _ = filepath.Abs(df)
+	}
+
+	var files []EditorFileInfo
+	_ = filepath.WalkDir(wsAbs, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == ".anvil" || name == "node_modules" || name == "bin" || name == "obj" || name == "artifacts" || name == "dist" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(d.Name()))
+		if ext != ".yml" && ext != ".yaml" {
+			return nil
+		}
+		rel, err := filepath.Rel(wsAbs, path)
+		if err != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		kind := "yaml"
+		if rootFileAbs != "" && strings.EqualFold(filepath.Clean(path), filepath.Clean(rootFileAbs)) {
+			kind = "root"
+		} else if strings.Contains(strings.ToLower(relSlash), "template") {
+			kind = "template"
+		} else if strings.Contains(strings.ToLower(relSlash), "pipeline") {
+			kind = "include"
+		}
+		hasMatrix := false
+		if raw, rerr := os.ReadFile(path); rerr == nil {
+			hasMatrix = strings.Contains(string(raw), "matrix:")
+		}
+		files = append(files, EditorFileInfo{
+			Path:      relSlash,
+			Kind:      kind,
+			HasMatrix: hasMatrix,
+		})
+		return nil
+	})
+
+	// Sort: root first, then includes, then templates, then alphabetical
+	rank := map[string]int{"root": 0, "include": 1, "template": 2, "yaml": 3}
+	sort.Slice(files, func(i, j int) bool {
+		if rank[files[i].Kind] != rank[files[j].Kind] {
+			return rank[files[i].Kind] < rank[files[j].Kind]
+		}
+		return files[i].Path < files[j].Path
+	})
+	if files == nil {
+		files = []EditorFileInfo{}
+	}
+	writeJSON(w, http.StatusOK, files)
+}
+
+func (s *Server) handleReadEditorFile(w http.ResponseWriter, r *http.Request) {
+	rel := r.URL.Query().Get("path")
+	full, err := s.resolveWorkspaceFile(rel)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	data, err := os.ReadFile(full)
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":      filepath.ToSlash(rel),
+		"content":   string(data),
+		"hasMatrix": strings.Contains(string(data), "matrix:"),
+	})
+}
+
+func (s *Server) handleWriteEditorFile(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	full, err := s.resolveWorkspaceFile(body.Path)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ext := strings.ToLower(filepath.Ext(full))
+	if ext != ".yml" && ext != ".yaml" {
+		writeError(w, http.StatusBadRequest, "editor only writes .yml/.yaml files")
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := os.WriteFile(full, []byte(body.Content), 0o644); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"saved":     true,
+		"path":      filepath.ToSlash(body.Path),
+		"hasMatrix": strings.Contains(body.Content, "matrix:"),
+	})
+}
+
+// handleValidateDraft validates the full pipeline with an unsaved in-memory override
+// for the currently open editor file, returning preview stages & jobs for DagGraph.
+func (s *Server) handleValidateDraft(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	rootFile := s.engine.DefaultPipelineFile()
+	if rootFile == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"valid": false, "error": "no root anvil.yml configured"})
+		return
+	}
+
+	overrides := map[string][]byte{}
+	if body.Path != "" {
+		if full, err := s.resolveWorkspaceFile(body.Path); err == nil {
+			overrides[full] = []byte(body.Content)
+		}
+	}
+
+	p, err := pipeline.LoadWithOverrides(rootFile, nil, overrides)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"valid": false,
+			"error": err.Error(),
+		})
+		return
+	}
+
+	// Build preview JobRunRecords so the UI can render DagGraph directly!
+	previewJobs := make([]store.JobRunRecord, 0, len(p.Order))
+	for _, jid := range p.Order {
+		spec := p.Jobs[jid]
+		steps := make([]store.StepRunRecord, len(spec.Steps))
+		for i, st := range spec.Steps {
+			steps[i] = store.StepRunRecord{
+				JobID:     jid,
+				StepIndex: i,
+				Name:      st.Name,
+				Kind:      st.Kind(),
+				Status:    "pending",
+			}
+		}
+		previewJobs = append(previewJobs, store.JobRunRecord{
+			JobID:       spec.ID,
+			StageID:     spec.StageID,
+			DisplayName: spec.DisplayName,
+			Status:      "pending",
+			Attempt:     1,
+			DependsOn:   spec.DependsOn,
+			Locks:       spec.Locks,
+			Demands:     spec.Demands,
+			Steps:       steps,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"valid":        true,
+		"pipelineName": p.Name,
+		"stages":       p.Stages,
+		"jobs":         previewJobs,
+		"locks":        p.Locks,
+		"order":        p.Order,
+	})
+}

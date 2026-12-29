@@ -66,6 +66,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/events", s.handleSSE)
 	s.mux.HandleFunc("GET /api/agent/ws", s.handleAgentWS)
 
+	s.registerEditorRoutes()
+
 	// Serve embedded React SPA on all non-/api paths
 	uiFS, err := embeddedUI()
 	if err == nil {

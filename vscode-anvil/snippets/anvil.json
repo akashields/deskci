@@ -1,0 +1,114 @@
+{
+  "Anvil Root Pipeline": {
+    "prefix": "anvil-pipeline",
+    "description": "Scaffold a root anvil.yml pipeline with build numbering, parameters, and locks",
+    "body": [
+      "name: ${1:My Suite Local Build}",
+      "buildNumberFormat: \"${2:27.1.$(Date:yyyyMMdd)$(Rev:r)}\"",
+      "artifactsDir: ${3:artifacts/nupkg}",
+      "",
+      "parameters:",
+      "  - name: configuration",
+      "    type: string",
+      "    default: Debug",
+      "    values: [Debug, Release]",
+      "",
+      "locks:",
+      "  nuget-restore: 1",
+      "",
+      "stages:",
+      "  - stage: ${4:Build}",
+      "    displayName: ${5:Build}",
+      "    jobs:",
+      "      - job: ${6:BuildAll}",
+      "        steps:",
+      "          - name: ${7:Run Build}",
+      "            pwsh: ${8:Write-Host \"Building $(Build.BuildNumber)\"}",
+      "$0"
+    ]
+  },
+  "Anvil Stage": {
+    "prefix": "anvil-stage",
+    "description": "Insert an Anvil pipeline stage",
+    "body": [
+      "- stage: ${1:StageName}",
+      "  displayName: ${2:Stage Display Name}",
+      "  dependsOn: [${3:PreviousStage}]",
+      "  jobs:",
+      "    - job: ${4:JobName}",
+      "      steps:",
+      "        - name: ${5:Build}",
+      "          pwsh: ${6:Write-Host \"Running\"}",
+      "$0"
+    ]
+  },
+  "Anvil Job": {
+    "prefix": "anvil-job",
+    "description": "Insert an Anvil job with dependencies, locks, and demands",
+    "body": [
+      "- job: ${1:Job_Name}",
+      "  displayName: ${2:Job Display Name}",
+      "  dependsOn: [${3:UpstreamJob}]",
+      "  locks: [${4}]",
+      "  demands: [${5:os=windows}]",
+      "  steps:",
+      "    - name: ${6:Build}",
+      "      pwsh: ${7:dotnet build}",
+      "$0"
+    ]
+  },
+  "Anvil Cake Target Step": {
+    "prefix": "anvil-cake",
+    "description": "Insert a Cake .NET build target step (--exclusive)",
+    "body": [
+      "- name: ${1:Cake Build}",
+      "  cake:",
+      "    script: ${2:build.cake}",
+      "    target: ${3:Build-Target}",
+      "    exclusive: ${4|true,false|}",
+      "    args: \"${5:--configuration=Release --version=$(Build.BuildNumber)}\"",
+      "$0"
+    ]
+  },
+  "Anvil PowerShell Step": {
+    "prefix": "anvil-pwsh",
+    "description": "Insert a PowerShell step",
+    "body": [
+      "- name: ${1:PowerShell Step}",
+      "  pwsh: |",
+      "    ${2:Write-Host \"Building $(Build.BuildNumber)\"}",
+      "$0"
+    ]
+  },
+  "Anvil Template Matrix": {
+    "prefix": "anvil-matrix",
+    "description": "Insert a template + matrix block for scaling across many domains/apps",
+    "body": [
+      "- template: ${1:templates/domain.yml}",
+      "  with:",
+      "    configuration: \"\\${{ parameters.configuration }}\"",
+      "    matrix:",
+      "      - { name: ${2:Domain_One}, dependsOn: [${3:Lib_Domain}], locks: [${4}] }",
+      "      - { name: ${5:Domain_Two}, dependsOn: [${6:Lib_Domain}] }",
+      "$0"
+    ]
+  },
+  "Anvil Publish Artifact": {
+    "prefix": "anvil-publish",
+    "description": "Publish files or NuPkgs to the Anvil artifact store",
+    "body": [
+      "- name: ${1:Publish NuPkgs}",
+      "  publish:",
+      "    name: ${2:nupkg}",
+      "    path: \"${3:artifacts/nupkg/*.nupkg}\"",
+      "$0"
+    ]
+  },
+  "Anvil VSO Output Variable": {
+    "prefix": "anvil-vso-var",
+    "description": "Emit an Azure DevOps / Anvil dynamic output variable",
+    "body": [
+      "Write-Host \"##vso[task.setvariable variable=${1:MyVar};isOutput=true]${2:value}\""
+    ]
+  }
+}

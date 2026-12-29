@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  FileCode2,
   GitBranch,
   BarChart3,
   Package,
@@ -28,9 +29,10 @@ import { GanttTimeline } from './components/GanttTimeline';
 import { LogViewer } from './components/LogViewer';
 import { AgentsPanel } from './components/AgentsPanel';
 import { RunLauncherModal } from './components/RunLauncherModal';
+import { PipelineEditor } from './components/PipelineEditor';
 
 export default function App() {
-  const [nav, setNav] = useState<'runs' | 'agents'>('runs');
+  const [nav, setNav] = useState<'runs' | 'editor' | 'agents'>('runs');
   const [subTab, setSubTab] = useState<'dag' | 'gantt' | 'artifacts'>('dag');
   const [connected, setConnected] = useState(false);
 
@@ -251,6 +253,12 @@ export default function App() {
             <Activity size={15} /> Pipelines
           </button>
           <button
+            className={`nav-tab ${nav === 'editor' ? 'active' : ''}`}
+            onClick={() => setNav('editor')}
+          >
+            <FileCode2 size={15} /> Editor
+          </button>
+          <button
             className={`nav-tab ${nav === 'agents' ? 'active' : ''}`}
             onClick={() => setNav('agents')}
           >
@@ -276,6 +284,15 @@ export default function App() {
       {nav === 'agents' ? (
         <main className="main-full">
           <AgentsPanel agents={agents} locks={locks} onToggleDrain={handleToggleDrain} />
+        </main>
+      ) : nav === 'editor' ? (
+        <main className="editor-main">
+          <PipelineEditor
+            onSaved={(msg) => {
+              notify(msg);
+              api.getPipeline().then(setPipelineMeta).catch(() => {});
+            }}
+          />
         </main>
       ) : (
         <div className="workspace-layout">

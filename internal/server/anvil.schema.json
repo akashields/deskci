@@ -1,0 +1,166 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/akashields/anvil/schemas/anvil.schema.json",
+  "title": "Anvil Pipeline Configuration",
+  "description": "Schema for Anvil local distributed build pipelines (anvil.yml, included stage files, and job templates).",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Human-readable name for this pipeline."
+    },
+    "buildNumberFormat": {
+      "type": "string",
+      "description": "Azure DevOps-style build number template, e.g. '27.1.$(Date:yyyyMMdd)$(Rev:r)'.",
+      "default": "$(Date:yyyyMMdd).$(Rev:r)"
+    },
+    "artifactsDir": {
+      "type": "string",
+      "description": "Directory for local build artifacts (e.g. 'artifacts/nupkg').",
+      "default": "artifacts"
+    },
+    "parameters": {
+      "type": "array",
+      "description": "Typed run-time parameters configurable in the UI or via --param.",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string" },
+          "displayName": { "type": "string" },
+          "type": { "type": "string", "enum": ["string", "boolean", "number"], "default": "string" },
+          "default": { "description": "Default value for the parameter." },
+          "values": { "type": "array", "items": { "type": "string" }, "description": "Optional list of allowed string values." }
+        }
+      }
+    },
+    "variables": {
+      "type": "object",
+      "description": "Pipeline-level key/value variables (available as $(VarName) and environment variables).",
+      "additionalProperties": { "type": "string" }
+    },
+    "locks": {
+      "type": "object",
+      "description": "Named concurrency limits (semaphores) to prevent shared-project bin/obj or DB collisions.",
+      "additionalProperties": { "type": "integer", "minimum": 1 }
+    },
+    "include": {
+      "type": "array",
+      "description": "Relative paths to modular stage/job YAML files merged into this root pipeline.",
+      "items": { "type": "string" }
+    },
+    "stages": {
+      "type": "array",
+      "description": "Ordered/DAG stages containing jobs.",
+      "items": { "$ref": "#/definitions/stage" }
+    },
+    "job": {
+      "type": "string",
+      "description": "Root job identifier (when authoring a standalone job template file)."
+    },
+    "displayName": { "type": "string" },
+    "dependsOn": { "$ref": "#/definitions/stringOrList" },
+    "locks_ref": { "$ref": "#/definitions/stringOrList" },
+    "demands": { "$ref": "#/definitions/stringOrList" },
+    "steps": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/step" }
+    }
+  },
+  "definitions": {
+    "stringOrList": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } }
+      ]
+    },
+    "stage": {
+      "type": "object",
+      "required": ["stage"],
+      "properties": {
+        "stage": { "type": "string", "description": "Unique stage identifier." },
+        "displayName": { "type": "string" },
+        "dependsOn": { "$ref": "#/definitions/stringOrList" },
+        "condition": { "type": "string" },
+        "variables": { "type": "object", "additionalProperties": { "type": "string" } },
+        "jobs": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/jobOrTemplate" }
+        }
+      }
+    },
+    "jobOrTemplate": {
+      "type": "object",
+      "properties": {
+        "job": { "type": "string", "description": "Unique job identifier." },
+        "displayName": { "type": "string" },
+        "dependsOn": { "$ref": "#/definitions/stringOrList", "description": "Upstream job or stage IDs this job must wait for." },
+        "condition": { "type": "string", "description": "Optional condition (true, false, eq(a,b), ne(a,b))." },
+        "locks": { "$ref": "#/definitions/stringOrList", "description": "Named locks acquired atomically before running." },
+        "demands": { "$ref": "#/definitions/stringOrList", "description": "Agent capability requirements (e.g. os=windows, os=linux, tag=biztalk)." },
+        "workingDirectory": { "type": "string" },
+        "timeoutMinutes": { "type": "integer", "minimum": 1 },
+        "continueOnError": { "type": "boolean" },
+        "variables": { "type": "object", "additionalProperties": { "type": "string" } },
+        "steps": { "type": "array", "items": { "$ref": "#/definitions/step" } },
+        "template": { "type": "string", "description": "Relative path to a reusable job template YAML file." },
+        "with": {
+          "type": "object",
+          "description": "Parameters passed to the template, optionally including a 'matrix' list.",
+          "properties": {
+            "matrix": {
+              "type": "array",
+              "description": "List of parameter objects; expands the template once per row.",
+              "items": { "type": "object" }
+            }
+          }
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Display name shown in the live log viewer." },
+        "condition": { "type": "string", "description": "succeeded(), failed(), always(), true, false, eq(a,b)." },
+        "workingDirectory": { "type": "string" },
+        "timeoutMinutes": { "type": "integer", "minimum": 1 },
+        "continueOnError": { "type": "boolean" },
+        "env": { "type": "object", "additionalProperties": { "type": "string" } },
+        "pwsh": { "type": "string", "description": "PowerShell 7 (falls back to Windows PowerShell) script." },
+        "powershell": { "type": "string", "description": "Windows PowerShell script." },
+        "cmd": { "type": "string", "description": "Windows cmd.exe command." },
+        "bash": { "type": "string", "description": "Bash script (Linux/WSL/macOS)." },
+        "script": { "type": "string", "description": "Default OS shell script." },
+        "cake": {
+          "type": "object",
+          "description": "Invoke a Cake .NET build target.",
+          "required": ["target"],
+          "properties": {
+            "target": { "type": "string", "description": "Cake --target name." },
+            "script": { "type": "string", "description": "Path to build.cake (optional)." },
+            "exclusive": { "type": "boolean", "description": "Pass --exclusive so Anvil controls the dependency DAG." },
+            "args": { "type": "string", "description": "Additional CLI arguments passed to Cake." },
+            "command": { "type": "string", "description": "Override base command (default: 'dotnet cake')." }
+          }
+        },
+        "publish": {
+          "type": "object",
+          "description": "Publish matching files to the local/HTTP artifact store.",
+          "required": ["path"],
+          "properties": {
+            "name": { "type": "string", "default": "default" },
+            "path": { "type": "string", "description": "File path or glob pattern (e.g. 'artifacts/nupkg/*.nupkg')." }
+          }
+        },
+        "download": {
+          "type": "object",
+          "description": "Ensure an artifact is present locally.",
+          "properties": {
+            "name": { "type": "string", "default": "default" },
+            "path": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}
