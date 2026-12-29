@@ -41,6 +41,8 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   const [selectedPreviewJob, setSelectedPreviewJob] = useState<string | null>(null);
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('pipelines/new-module.yml');
+  const [showCommitModal, setShowCommitModal] = useState(false);
+  const [commitMsg, setCommitMsg] = useState('');
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const isDirty = content !== savedContent;
@@ -86,32 +88,50 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
     return () => clearTimeout(timer);
   }, [activePath, content, pipelineId]);
 
-  const handleSave = useCallback(async () => {
-    if (!activePath || saving) return;
-    setSaving(true);
-    try {
-      await api.writeEditorFile(activePath, content, pipelineId);
-      setSavedContent(content);
-      await loadFiles();
-      onSaved?.(`Saved ${activePath}`);
-    } catch (e) {
-      onSaved?.(`Save failed: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      setSaving(false);
-    }
-  }, [activePath, content, saving, pipelineId, loadFiles, onSaved]);
+  const requestSave = useCallback(() => {
+    if (!activePath || !isDirty || saving) return;
+    const defaultMsg = activePipeline
+      ? `Update ${activePath} in ${activePipeline.name}`
+      : `Update ${activePath}`;
+    setCommitMsg(defaultMsg);
+    setShowCommitModal(true);
+  }, [activePath, isDirty, saving, activePipeline]);
+
+  const performSave = useCallback(
+    async (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      if (!activePath || saving) return;
+      setSaving(true);
+      try {
+        const res = await api.writeEditorFile(activePath, content, pipelineId, commitMsg.trim());
+        setSavedContent(content);
+        setShowCommitModal(false);
+        await loadFiles();
+        if (res.committed && res.commitSha) {
+          onSaved?.(`Saved & committed ${activePath} (${res.commitSha})`);
+        } else {
+          onSaved?.(`Saved ${activePath}`);
+        }
+      } catch (err) {
+        onSaved?.(`Save failed: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setSaving(false);
+      }
+    },
+    [activePath, content, saving, pipelineId, commitMsg, loadFiles, onSaved]
+  );
 
   // Ctrl+S / Cmd+S shortcut
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        handleSave();
+        requestSave();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleSave]);
+  }, [requestSave]);
 
   const handleInsertSnippet = (snippet: string) => {
     setMode('yaml');
@@ -295,8 +315,8 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
             <button
               className="btn-primary small"
               disabled={!isDirty || saving}
-              onClick={handleSave}
-              title="Save (Ctrl+S)"
+              onClick={requestSave}
+              title="Save & Commit (Ctrl+S)"
             >
               <Save size={13} /> {saving ? 'Saving...' : 'Save'}
             </button>
@@ -382,6 +402,43 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
           </div>
         </div>
       </div>
+
+      {showCommitModal && (
+        <div className="modal-backdrop" onClick={() => setShowCommitModal(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Save &amp; Commit Pipeline Change</h3>
+            </div>
+            <form onSubmit={performSave} className="modal-form">
+              <div className="form-field">
+                <label>Commit Message (recorded in ~/.deskci Git history)</label>
+                <input
+                  type="text"
+                  value={commitMsg}
+                  onChange={(e) => setCommitMsg(e.target.value)}
+                  onFocus={(e) => e.currentTarget.select()}
+                  autoFocus
+                />
+                <span className="muted small">
+                  Press <strong>Enter</strong> to save and commit immediately.
+                </span>
+              </div>
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => setShowCommitModal(false)}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="btn-primary" disabled={saving}>
+                  <Save size={14} /> {saving ? 'Committing...' : 'Save & Commit'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -15,6 +15,7 @@ import {
   Square,
   Server,
   Hammer,
+  History as HistoryIcon,
   Radio,
   Settings as SettingsIcon,
 } from 'lucide-react';
@@ -40,9 +41,10 @@ import { PipelineEditor } from './components/PipelineEditor';
 import { DocsPortal } from './components/DocsPortal';
 import { SettingsPage } from './components/SettingsPage';
 import { PipelineModal, type PipelineModalMode } from './components/PipelineModal';
+import { HistoryPage } from './components/HistoryPage';
 
 export default function App() {
-  const [nav, setNav] = useState<'runs' | 'editor' | 'agents' | 'docs' | 'settings'>('runs');
+  const [nav, setNav] = useState<'runs' | 'editor' | 'history' | 'agents' | 'docs' | 'settings'>('runs');
   const [subTab, setSubTab] = useState<'dag' | 'gantt' | 'artifacts'>('dag');
   const [connected, setConnected] = useState(false);
 
@@ -346,6 +348,12 @@ export default function App() {
             <FileCode2 size={15} /> Editor
           </button>
           <button
+            className={`nav-tab ${nav === 'history' ? 'active' : ''}`}
+            onClick={() => setNav('history')}
+          >
+            <HistoryIcon size={15} /> History
+          </button>
+          <button
             className={`nav-tab ${nav === 'agents' ? 'active' : ''}`}
             onClick={() => setNav('agents')}
           >
@@ -394,6 +402,17 @@ export default function App() {
             onSaved={(msg) => {
               notify(msg);
               api.getPipeline().then(setPipelineMeta).catch(() => {});
+            }}
+          />
+        </main>
+      ) : nav === 'history' ? (
+        <main className="editor-main">
+          <HistoryPage
+            activePipeline={activePipeline}
+            onOpenSettings={() => setNav('settings')}
+            onChanged={(msg) => {
+              notify(msg);
+              refreshAll(activePipelineId || undefined);
             }}
           />
         </main>

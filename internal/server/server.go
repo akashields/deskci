@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akashields/deskci/internal/gitrepo"
 	"github.com/akashields/deskci/internal/pipeline"
 	"github.com/akashields/deskci/internal/protocol"
 	"github.com/akashields/deskci/internal/scheduler"
@@ -26,13 +27,23 @@ var wsUpgrader = websocket.Upgrader{
 type Server struct {
 	store  *store.Store
 	engine *scheduler.Engine
+	git    *gitrepo.Manager
 	mux    *http.ServeMux
 }
 
 func New(st *store.Store, eng *scheduler.Engine) *Server {
+	gitMgr := gitrepo.NewManager(st.DataDir(), func() string {
+		if v, _ := st.GetSetting("git_exe"); v != "" {
+			return v
+		}
+		return os.Getenv("DESKCI_GIT_EXE")
+	})
+	gitMgr.EnsureBaseline()
+
 	s := &Server{
 		store:  st,
 		engine: eng,
+		git:    gitMgr,
 		mux:    http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -71,6 +82,7 @@ func (s *Server) registerRoutes() {
 	s.registerMCPRoutes()
 	s.registerSettingsRoutes()
 	s.registerPipelineRegistryRoutes()
+	s.registerHistoryRoutes()
 
 	// Serve embedded React SPA on all non-/api paths
 	uiFS, err := embeddedUI()

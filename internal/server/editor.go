@@ -192,9 +192,10 @@ func (s *Server) handleReadEditorFile(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleWriteEditorFile(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		PipelineID string `json:"pipelineId"`
-		Path       string `json:"path"`
-		Content    string `json:"content"`
+		PipelineID    string `json:"pipelineId"`
+		Path          string `json:"path"`
+		Content       string `json:"content"`
+		CommitMessage string `json:"commitMessage"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -218,8 +219,23 @@ func (s *Server) handleWriteEditorFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+
+	// Commit to DeskCI's Git revision history if inside ~/.deskci
+	pDir, _, _, _, rec, _ := s.engine.ResolvePipelineContext(body.PipelineID)
+	msg := strings.TrimSpace(body.CommitMessage)
+	if msg == "" {
+		if rec != nil {
+			msg = fmt.Sprintf("Update %s in %s", filepath.ToSlash(body.Path), rec.Name)
+		} else {
+			msg = fmt.Sprintf("Update %s", filepath.ToSlash(body.Path))
+		}
+	}
+	sha, committed, _ := s.git.Commit(msg, pDir)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"saved":     true,
+		"committed": committed,
+		"commitSha": sha,
 		"path":      filepath.ToSlash(body.Path),
 		"hasMatrix": strings.Contains(body.Content, "matrix:"),
 	})

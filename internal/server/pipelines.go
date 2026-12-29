@@ -23,6 +23,7 @@ func (s *Server) registerPipelineRegistryRoutes() {
 	s.mux.HandleFunc("POST /api/pipelines/{id}/select", s.handleSelectPipeline)
 	s.mux.HandleFunc("PUT /api/pipelines/{id}", s.handleUpdatePipeline)
 	s.mux.HandleFunc("POST /api/pipelines/{id}/clone", s.handleClonePipeline)
+	s.mux.HandleFunc("POST /api/pipelines/{id}/import", s.handleImportPipelineToManaged)
 	s.mux.HandleFunc("DELETE /api/pipelines/{id}", s.handleDeletePipeline)
 }
 
@@ -106,6 +107,7 @@ func (s *Server) handleCreatePipeline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	_, _, _ = s.git.Commit(fmt.Sprintf("Create pipeline %q", rec.Name), rec.PipelinesDir)
 	_, _ = s.engine.SelectPipeline(rec.ID)
 	writeJSON(w, http.StatusCreated, rec)
 }
@@ -253,8 +255,47 @@ func (s *Server) handleClonePipeline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	_, _, _ = s.git.Commit(fmt.Sprintf("Clone pipeline %q from %q", rec.Name, src.Name), rec.PipelinesDir)
 	_, _ = s.engine.SelectPipeline(rec.ID)
 	writeJSON(w, http.StatusCreated, rec)
+}
+
+// handleImportPipelineToManaged copies an external pipeline's YAML tree into
+// ~/.deskci/pipelines/<slug> so its edits are version-controlled by DeskCI Git.
+func (s *Server) handleImportPipelineToManaged(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, err := s.store.GetPipelineRecord(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "pipeline not found")
+		return
+	}
+	if _, inside := s.git.RelScope(rec.PipelinesDir); inside {
+		_, _, _ = s.git.Commit(fmt.Sprintf("Snapshot pipeline %q", rec.Name), rec.PipelinesDir)
+		writeJSON(w, http.StatusOK, rec)
+		return
+	}
+	destDir := filepath.Join(s.engine.PipelinesStorageRoot(), rec.Slug)
+	if err := copyYAMLTree(rec.PipelinesDir, destDir); err != nil {
+		writeError(w, http.StatusInternalServerError, fmt.Sprintf("import YAML files: %v", err))
+		return
+	}
+	if filepath.IsAbs(rec.PipelineFile) {
+		if rel, rerr := filepath.Rel(rec.PipelinesDir, rec.PipelineFile); rerr == nil && !strings.HasPrefix(rel, "..") {
+			rec.PipelineFile = rel
+		} else {
+			rec.PipelineFile = filepath.Base(rec.PipelineFile)
+		}
+	}
+	rec.PipelinesDir = destDir
+	if err := s.store.UpdatePipelineRecord(rec); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	_, _, _ = s.git.Commit(fmt.Sprintf("Import pipeline %q into ~/.deskci Git storage", rec.Name), rec.PipelinesDir)
+	if s.engine.ActivePipelineID() == rec.ID {
+		_, _ = s.engine.SelectPipeline(rec.ID)
+	}
+	writeJSON(w, http.StatusOK, rec)
 }
 
 func (s *Server) handleDeletePipeline(w http.ResponseWriter, r *http.Request) {
@@ -274,6 +315,7 @@ func (s *Server) handleDeletePipeline(w http.ResponseWriter, r *http.Request) {
 		dirAbs, _ := filepath.Abs(rec.PipelinesDir)
 		if rel, err := filepath.Rel(rootAbs, dirAbs); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
 			_ = os.RemoveAll(dirAbs)
+			_, _, _ = s.git.Commit(fmt.Sprintf("Remove pipeline %q", rec.Name), "")
 		}
 	}
 	// If deleted pipeline was active, select another if available

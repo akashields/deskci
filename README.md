@@ -14,12 +14,13 @@ Designed for large multi-solution .NET + Cake codebases (TFVC or Git), DeskCI de
 - **Built-In Build Versioning & `.nupkg` Dogfooding**: `$(Major).$(Minor).$(Date:yyyyMMdd)$(Rev:r)` with persistent SQLite daily revision rollover + zero-copy local / HTTP remote artifact store.
 - **Collision-Free Local Parallelism**: Named resource `locks:` serialize jobs that share `.csproj`/`.vbproj` files across multiple `.sln` files without sacrificing parallelism elsewhere.
 - **Process-Tree Isolation**: Windows Job Objects and POSIX process groups cleanly terminate `dotnet`, `MSBuild`, `VBCSCompiler`, and `cake` child process trees on cancellation or timeout.
-- **5-Tab Web UI**:
+- **6-Tab Web UI**:
   - **Pipelines**: Interactive DAG graph with status filters, Agent-slot Gantt timeline with **critical-path highlighting**, live ANSI log drawer with `##vso[...]` & MSBuild error extraction, scoped `--target` / `--from` runs, and one-click **Retry Failed & Downstream**.
-  - **Editor**: Workspace YAML file switcher, comment-preserving **Matrix Table** spreadsheet editor, Azure DevOps–style **Step & Block Assistant**, and **Live DAG Preview** of unsaved drafts.
+  - **Editor**: Workspace YAML file switcher, comment-preserving **Matrix Table** spreadsheet editor, Azure DevOps–style **Step & Block Assistant**, **Save & Commit** prompt, and **Live DAG Preview** of unsaved drafts.
+  - **History**: Built-in Git revision timeline (`~/.deskci/.git`) filtered per pipeline or across all pipelines, unified `+`/`-` YAML diff viewer, and safe forward-commit **Restore to Snapshot** & **Undo Commit** (supports system `git` or a portable `git.exe` path).
   - **Agents & Locks**: Real-time connected agent capabilities/tags, slot utilization, Drain/Resume controls, and active lock holders.
   - **Docs**: Built-in searchable YAML syntax & multi-pipeline guide (also served as plain Markdown at `/llms.txt` and `/api/docs/markdown`).
-  - **Settings**: Live configuration editor with validation feedback and saved-override reset.
+  - **Settings**: Live configuration editor (including portable **Git Executable Path**) with validation feedback and saved-override reset.
 - **Built-In MCP Server (`POST /mcp`) & `.NET`/Cake Scanner**: Connect Claude, Cursor, VS Code Copilot, or Antigravity straight to `http://127.0.0.1:5050/mcp` (no separate process!) to scan `.sln`/`.slnx`/`.csproj`/`.vbproj`/`.btproj`/`*.cake` files, detect shared-project lock candidates, and author/validate pipelines automatically.
 - **Sideloadable VS Code Extension (`vscode-deskci/`)**: Bundled schema autocomplete, hover docs, snippets, and commands (`.\vscode-deskci\install.ps1`).
 

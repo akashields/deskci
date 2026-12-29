@@ -14,7 +14,7 @@ import (
 )
 
 func TestSettingsConfigAPI(t *testing.T) {
-	dir := t.TempDir()
+	dir := writableTempDir(t)
 	st, err := store.Open(filepath.Join(dir, ".deskci"))
 	if err != nil {
 		t.Fatal(err)

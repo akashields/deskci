@@ -666,3 +666,64 @@ input, select { font-family: inherit; }
   background: var(--bg); border: 1px solid var(--border); color: var(--text);
   padding: 6px 8px; border-radius: 5px; font-family: var(--font-mono); font-size: 12px;
 }
+
+/* History & Diff Page */
+.history-layout { flex: 1; display: flex; min-height: 0; width: 100%; }
+.history-sidebar {
+  width: 310px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column;
+}
+.git-repo-strip {
+  padding: 5px 12px; background: var(--bg); border-bottom: 1px solid var(--border);
+  font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.external-git-banner {
+  margin: 8px; padding: 10px; border-radius: 8px; background: rgba(88,166,255,0.08);
+  border: 1px solid rgba(88,166,255,0.35); font-size: 11.5px; display: flex; flex-direction: column; gap: 8px;
+}
+.external-git-banner p { margin: 0; line-height: 1.45; }
+
+.commits-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.commit-item {
+  width: 100%; text-align: left; padding: 9px 10px; border-radius: 6px;
+  border: 1px solid transparent; background: transparent; color: var(--text);
+  display: flex; flex-direction: column; gap: 5px;
+}
+.commit-item:hover { background: var(--surface-2); }
+.commit-item.active { background: #1f2937; border-color: var(--accent); }
+.commit-msg { font-weight: 600; font-size: 12.5px; line-height: 1.35; word-break: break-word; }
+.commit-badges { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+.sha-chip {
+  display: inline-flex; align-items: center; gap: 3px; font-family: var(--font-mono);
+  font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--bg);
+  border: 1px solid var(--border); color: var(--accent);
+}
+.commit-meta { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+
+.history-main { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.commit-detail-head {
+  padding: 14px 20px; background: var(--surface); border-bottom: 1px solid var(--border);
+  display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;
+}
+.commit-detail-head h2 { margin: 0 0 6px; font-size: 16px; }
+.commit-detail-sub { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; flex-wrap: wrap; }
+.commit-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.confirm-bar {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 6px;
+  background: var(--bg); border: 1px solid var(--border); font-size: 12px;
+}
+
+.commit-files-strip {
+  padding: 8px 20px; background: var(--bg); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+}
+
+.diff-viewer {
+  flex: 1; overflow: auto; padding: 12px 0; background: #0a0e14;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.55;
+}
+.diff-line { padding: 0 20px; white-space: pre; }
+.diff-file { color: #8b949e; font-weight: 600; background: rgba(255,255,255,0.03); }
+.diff-hunk { color: #79c0ff; background: rgba(88,166,255,0.08); margin-top: 4px; }
+.diff-add { color: #56d364; background: rgba(46,160,67,0.14); }
+.diff-del { color: #ff7b72; background: rgba(248,81,73,0.14); }

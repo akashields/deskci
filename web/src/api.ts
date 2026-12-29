@@ -1,9 +1,11 @@
 import type {
   AgentRecord,
   ArtifactItem,
+  CommitDetailResponse,
   ConfigResponse,
   DraftValidationResponse,
   EditorFileInfo,
+  HistoryListResponse,
   LockSnapshot,
   LogEntry,
   PipelineMetaResponse,
@@ -82,6 +84,10 @@ export const api = {
     jsonFetch<{ deleted: boolean }>(`/api/pipelines/${encodeURIComponent(id)}?deleteFiles=${deleteFiles}`, {
       method: 'DELETE',
     }),
+  importPipelineToManaged: (id: string) =>
+    jsonFetch<PipelineRecord>(`/api/pipelines/${encodeURIComponent(id)}/import`, {
+      method: 'POST',
+    }),
 
   getPipeline: (pipelineId?: string) =>
     jsonFetch<PipelineMetaResponse>(
@@ -130,6 +136,28 @@ export const api = {
     }),
   resetConfig: (key: string) =>
     jsonFetch<ConfigResponse>(`/api/config/${encodeURIComponent(key)}`, { method: 'DELETE' }),
+  listHistory: (pipelineId?: string) =>
+    jsonFetch<HistoryListResponse>(
+      `/api/history${pipelineId ? `?pipelineId=${encodeURIComponent(pipelineId)}` : ''}`
+    ),
+  getCommitDetail: (sha: string, pipelineId?: string) =>
+    jsonFetch<CommitDetailResponse>(
+      `/api/history/${encodeURIComponent(sha)}${
+        pipelineId ? `?pipelineId=${encodeURIComponent(pipelineId)}` : ''
+      }`
+    ),
+  restoreCommit: (sha: string, pipelineId?: string, message?: string) =>
+    jsonFetch<{ restored: boolean; commitSha: string }>('/api/history/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sha, pipelineId, message }),
+    }),
+  revertCommit: (sha: string, message?: string) =>
+    jsonFetch<{ reverted: boolean; commitSha: string }>('/api/history/revert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sha, message }),
+    }),
   updateSettings: (payload: { pipelinesDir?: string; pipelineFile?: string; workspaceDir?: string }) =>
     jsonFetch<StorageSettings>('/api/settings', {
       method: 'PUT',
@@ -146,11 +174,17 @@ export const api = {
         pipelineId ? `&pipelineId=${encodeURIComponent(pipelineId)}` : ''
       }`
     ),
-  writeEditorFile: (path: string, content: string, pipelineId?: string) =>
-    jsonFetch<{ saved: boolean; path: string; hasMatrix: boolean }>('/api/editor/file', {
+  writeEditorFile: (path: string, content: string, pipelineId?: string, commitMessage?: string) =>
+    jsonFetch<{
+      saved: boolean;
+      committed?: boolean;
+      commitSha?: string;
+      path: string;
+      hasMatrix: boolean;
+    }>('/api/editor/file', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pipelineId, path, content }),
+      body: JSON.stringify({ pipelineId, path, content, commitMessage }),
     }),
   validateDraft: (path: string, content: string, pipelineId?: string) =>
     jsonFetch<DraftValidationResponse>('/api/editor/validate', {

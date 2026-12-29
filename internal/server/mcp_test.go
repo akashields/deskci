@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,8 +15,22 @@ import (
 	"github.com/akashields/deskci/internal/store"
 )
 
-func TestMCPStreamableHTTP(t *testing.T) {
+func writableTempDir(t *testing.T) string {
+	t.Helper()
 	dir := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				_ = os.Chmod(p, 0o666)
+			}
+			return nil
+		})
+	})
+	return dir
+}
+
+func TestMCPStreamableHTTP(t *testing.T) {
+	dir := writableTempDir(t)
 	st, err := store.Open(filepath.Join(dir, ".deskci"))
 	if err != nil {
 		t.Fatal(err)

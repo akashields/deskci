@@ -228,14 +228,26 @@ func mcpToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "deskci_write_pipeline_file",
-			"description": "Creates or updates a .yml/.yaml pipeline file inside the pipeline's storage folder and immediately returns the full-pipeline validation result.",
+			"description": "Creates or updates a .yml/.yaml pipeline file inside the pipeline's storage folder, auto-commits to DeskCI Git history, and returns the full-pipeline validation result.",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"path", "content"},
 				"properties": map[string]any{
+					"pipelineId":    map[string]any{"type": "string", "description": "Optional pipeline ID or slug."},
+					"path":          map[string]any{"type": "string", "description": "Relative .yml/.yaml path inside pipeline storage."},
+					"content":       map[string]any{"type": "string", "description": "Full YAML file contents to write."},
+					"commitMessage": map[string]any{"type": "string", "description": "Optional Git commit message for pipeline revision history."},
+				},
+			},
+		},
+		{
+			"name":        "deskci_list_history",
+			"description": "Lists Git revision history commits for DeskCI pipeline YAML configurations (optionally filtered by pipelineId).",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
 					"pipelineId": map[string]any{"type": "string", "description": "Optional pipeline ID or slug."},
-					"path":       map[string]any{"type": "string", "description": "Relative .yml/.yaml path inside pipeline storage."},
-					"content":    map[string]any{"type": "string", "description": "Full YAML file contents to write."},
+					"limit":      map[string]any{"type": "integer", "description": "Max commits to return (default 25)."},
 				},
 			},
 		},
@@ -399,8 +411,18 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
 			return err.Error(), true
 		}
-		out := map[string]any{"saved": true, "path": filepath.ToSlash(rel)}
-		if _, rf, _, _, _, err := s.engine.ResolvePipelineContext(pID); err == nil && rf != "" {
+		pDir, rf, _, _, rec, _ := s.engine.ResolvePipelineContext(pID)
+		cmsg := strArg("commitMessage")
+		if cmsg == "" {
+			if rec != nil {
+				cmsg = fmt.Sprintf("MCP: Update %s in %s", filepath.ToSlash(rel), rec.Name)
+			} else {
+				cmsg = fmt.Sprintf("MCP: Update %s", filepath.ToSlash(rel))
+			}
+		}
+		sha, committed, _ := s.git.Commit(cmsg, pDir)
+		out := map[string]any{"saved": true, "committed": committed, "commitSha": sha, "path": filepath.ToSlash(rel)}
+		if rf != "" {
 			if p, verr := pipeline.Load(rf, nil); verr != nil {
 				out["valid"] = false
 				out["validationError"] = verr.Error()
@@ -411,6 +433,24 @@ func (s *Server) executeMCPTool(name string, args map[string]any) (string, bool)
 			}
 		}
 		b, _ := json.MarshalIndent(out, "", "  ")
+		return string(b), false
+
+	case "deskci_list_history":
+		targetDir := ""
+		if pID := strArg("pipelineId"); pID != "" {
+			if rec, err := s.store.GetPipelineRecord(pID); err == nil {
+				targetDir = rec.PipelinesDir
+			}
+		}
+		limit := intArg("limit")
+		if limit <= 0 {
+			limit = 25
+		}
+		commits, err := s.git.ListCommits(targetDir, limit)
+		if err != nil {
+			return err.Error(), true
+		}
+		b, _ := json.MarshalIndent(commits, "", "  ")
 		return string(b), false
 
 	case "deskci_get_status":

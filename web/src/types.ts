@@ -206,6 +206,31 @@ export interface ConfigResponse {
   };
 }
 
+export interface GitCommitInfo {
+  sha: string;
+  shortSha: string;
+  author: string;
+  timestamp: string;
+  message: string;
+  files: string[];
+  pipelines: string[];
+}
+
+export interface HistoryListResponse {
+  available: boolean;
+  gitExe: string;
+  gitVersion: string;
+  repoDir: string;
+  managedByGit: boolean;
+  slugNames: Record<string, string>;
+  commits: GitCommitInfo[];
+}
+
+export interface CommitDetailResponse {
+  commit: GitCommitInfo;
+  diff: string;
+}
+
 export interface DraftValidationResponse {
   valid: boolean;
   error?: string;

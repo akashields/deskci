@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 
@@ -37,6 +38,7 @@ var editableSettingKeys = map[string]string{
 	"pipelinesDir":  "pipelines_dir",
 	"pipelineFile":  "pipeline_file",
 	"workspaceDir":  "workspace_dir",
+	"gitExe":        "git_exe",
 }
 
 func (s *Server) registerSettingsRoutes() {
@@ -58,7 +60,19 @@ func (s *Server) settingSource(key string) string {
 
 func (s *Server) buildSettingItems() []SettingItem {
 	const storageGroup = "Pipeline Storage & Workspace"
+	const gitGroup = "Source Control (Git Revision History)"
 	const runtimeGroup = "Server & Runtime"
+
+	configuredGit, _ := s.store.GetSetting("git_exe")
+	if configuredGit == "" {
+		configuredGit = os.Getenv("DESKCI_GIT_EXE")
+	}
+	resolvedExe, gitVer, gitOK := s.git.ResolveGit()
+	gitStatusVal := "Not detected — install Git on PATH or set a portable git.exe path above"
+	if gitOK {
+		gitStatusVal = fmt.Sprintf("%s (%s)", gitVer, resolvedExe)
+	}
+
 	return []SettingItem{
 		{
 			Key:         "pipelinesRoot",
@@ -107,6 +121,27 @@ func (s *Server) buildSettingItems() []SettingItem {
 			Source:      s.settingSource("workspaceDir"),
 			CLIFlag:     "--workspace, -w",
 			Placeholder: `C:\TFS\Main`,
+		},
+		{
+			Key:         "gitExe",
+			Label:       "Git Executable Path",
+			Description: "Path to git.exe used to version-control pipeline YAML edits inside ~/.deskci. Leave blank to auto-detect git from PATH or standard install folders, or enter a portable Git path.",
+			Group:       gitGroup,
+			Type:        "path",
+			Value:       configuredGit,
+			Editable:    true,
+			Source:      s.settingSource("gitExe"),
+			EnvVar:      "DESKCI_GIT_EXE",
+			Placeholder: `Auto-detect from PATH (or e.g. D:\PortableGit\cmd\git.exe)`,
+		},
+		{
+			Key:         "gitStatus",
+			Label:       "Detected Git Status",
+			Description: "Active Git binary and repository status for pipeline revision history and revert.",
+			Group:       gitGroup,
+			Type:        "string",
+			Value:       gitStatusVal,
+			Source:      "runtime",
 		},
 		{
 			Key:             "dataDir",
@@ -219,6 +254,23 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if gitExe, hasGit := body.Values["gitExe"]; hasGit {
+		trimmed := strings.TrimSpace(gitExe)
+		if trimmed == "" {
+			_ = s.store.DeleteSetting("git_exe")
+		} else {
+			if out, err := exec.Command(trimmed, "--version").Output(); err != nil {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid git executable %q: %v", trimmed, err))
+				return
+			} else if !strings.Contains(strings.ToLower(string(out)), "git version") {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("%q did not report a valid git version", trimmed))
+				return
+			}
+			_ = s.store.SetSetting("git_exe", trimmed)
+			s.git.EnsureBaseline()
+		}
+	}
+
 	if err := s.engine.UpdatePaths(pDir, pFile, ws, true); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

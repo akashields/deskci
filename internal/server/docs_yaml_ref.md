@@ -26,6 +26,8 @@ By default (overridable via `--data` or `DESKCI_HOME`), DeskCI centralizes all s
 
 ```text
 C:\Users\<you>\.deskci\
+  ├── .git\                             # Built-in Git repo tracking ONLY pipeline YAML history
+  ├── .gitignore                        # Ignores *.db, logs/, and artifacts/ automatically
   ├── deskci.db                         # SQLite registry (pipelines, settings, build revisions, run history)
   ├── logs\<run-id>\                    # Streaming append-only JSONL step logs
   └── pipelines\                        # Managed YAML folders (configurable in Settings -> Central Pipelines Storage Root)
@@ -33,6 +35,12 @@ C:\Users\<you>\.deskci\
         ├── enterprise-suite-hotfix\    # Cloned YAML copy that can evolve/drift independently
         └── auth-microservice\          # Separate codebase pipeline
 ```
+
+### Built-In Git Revision History & Safe Revert
+DeskCI automatically maintains a local Git repository inside `~/.deskci` (using `git` from `PATH`, or a portable `git.exe` path configured under **Settings → Git Executable Path** / `DESKCI_GIT_EXE`):
+- **Save & Commit:** Saving in the **Editor** prompts for a commit message (pre-filled with a smart default—just press `Enter`). Pipeline **Create**, **Clone**, and **MCP writes** (`deskci_write_pipeline_file`) also auto-commit.
+- **Pipeline-Scoped History & Diffs:** Open the **History** tab to filter commits by the **Current** pipeline (`pipelines/<slug>/`) or **All** pipelines and view colorized `+`/`-` YAML diffs.
+- **Non-Destructive Revert:** Roll back safely via **Restore to This Snapshot** (restores the pipeline folder to an earlier commit) or **Undo This Commit** (`git revert`)—both create a **new forward commit** so history is never lost.
 
 ### Anatomy of a Registered Pipeline
 Each entry in the top-bar **Pipeline Switcher** pairs four things:
@@ -340,7 +348,8 @@ Point any HTTP-capable MCP client at your running DeskCI instance:
 | `deskci_list_pipeline_files` | Lists `deskci.yml`, `pipelines/*.yml`, and `templates/*.yml` for a pipeline (optional `pipelineId`). |
 | `deskci_read_pipeline_file` | Reads a pipeline YAML file (optional `pipelineId`). |
 | `deskci_validate_pipeline` | Validates the full pipeline (or an unsaved draft override) with DAG cycle checking (optional `pipelineId`). |
-| `deskci_write_pipeline_file` | Saves a `.yml` file inside the pipeline's storage folder and returns immediate validation status (optional `pipelineId`). |
+| `deskci_write_pipeline_file` | Saves a `.yml` file inside the pipeline's storage folder, auto-commits to `~/.deskci` Git history, and returns validation status (optional `pipelineId`, `commitMessage`). |
+| `deskci_list_history` | Lists Git revision commits for DeskCI pipeline YAML configurations (optional `pipelineId`, `limit`). |
 | `deskci_get_status` | Lists connected agents, capability tags, active locks, storage paths, and recent build runs. |
 | `deskci_configure_paths` | Updates default `pipelinesDir`, `pipelineFile`, or `workspaceDir` at runtime. |
 | `deskci_trigger_run` | Triggers a full or targeted (`--target` / `--from`) build for `pipelineId` (or the active pipeline). |
