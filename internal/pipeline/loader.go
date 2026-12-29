@@ -347,6 +347,7 @@ func rawJobToJob(rj RawJobRef, stageID string, params map[string]any) *Job {
 		Condition:        substituteString(rj.Condition, params),
 		Locks:            cleanNonEmpty(substituteSlice(rj.Locks, params)),
 		Demands:          cleanNonEmpty(substituteSlice(rj.Demands, params)),
+		Inputs:           cleanNonEmpty(substituteSlice(rj.Inputs, params)),
 		WorkingDirectory: substituteString(rj.WorkingDirectory, params),
 		TimeoutMinutes:   rj.TimeoutMinutes,
 		ContinueOnError:  rj.ContinueOnError,

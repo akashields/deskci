@@ -54,8 +54,9 @@ func main() {
 
 func newUpCmd() *cobra.Command {
 	var file, pipelinesDir, workspace, dataDir, listen string
-	var workers int
-	var tags []string
+	var wslDistro, wslBinary string
+	var workers, wslSlots int
+	var tags, wslPathMaps []string
 	var openBrowser, autoRun bool
 
 	cmd := &cobra.Command{
@@ -115,6 +116,10 @@ func newUpCmd() *cobra.Command {
 				_ = ag.Run(ctx)
 			}()
 
+			if runtime.GOOS == "windows" && strings.TrimSpace(wslDistro) != "" {
+				go startWSLAgent(ctx, wslDistro, wslBinary, serverURL, wslSlots, wslPathMaps)
+			}
+
 			if openBrowser {
 				openURL(serverURL)
 			}
@@ -143,6 +148,10 @@ func newUpCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&tags, "tags", nil, "Additional capability tags for the local worker")
 	cmd.Flags().BoolVar(&openBrowser, "open", false, "Open the Web UI in your default browser")
 	cmd.Flags().BoolVar(&autoRun, "run", false, "Immediately trigger a pipeline run on startup")
+	cmd.Flags().StringVar(&wslDistro, "wsl-distro", "", "Optional WSL distro (e.g. Ubuntu) to auto-start a companion Linux agent")
+	cmd.Flags().IntVar(&wslSlots, "wsl-slots", 2, "Concurrent job slots for the auto-started WSL agent")
+	cmd.Flags().StringVar(&wslBinary, "wsl-binary", "", "Optional path to deskci-linux-amd64 (defaults to sibling of deskci.exe)")
+	cmd.Flags().StringSliceVar(&wslPathMaps, "wsl-path-map", nil, "Path maps for the auto-started WSL agent (default auto-maps C:\\=/mnt/c/)")
 	return cmd
 }
 
@@ -215,25 +224,15 @@ func newAgentCmd() *cobra.Command {
 
 	runCmd := &cobra.Command{
 		Use:   "run",
-		Short: "Connect an agent to an DeskCI orchestrator and execute jobs",
+		Short: "Connect an agent to a DeskCI orchestrator and execute jobs",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var parsedMaps []runner.PathMapping
-			for _, pm := range pathMaps {
-				parts := strings.SplitN(pm, "=", 2)
-				if len(parts) == 2 {
-					parsedMaps = append(parsedMaps, runner.PathMapping{From: parts[0], To: parts[1]})
-				}
-			}
-			ag := agent.New(agent.Config{
+			return agent.RunAsServiceIfManaged(agent.Config{
 				ServerURL: serverURL,
 				Name:      name,
 				Slots:     slots,
 				Tags:      tags,
-				PathMaps:  parsedMaps,
+				PathMaps:  parsePathMaps(pathMaps),
 			})
-			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			return ag.Run(ctx)
 		},
 	}
 
@@ -243,14 +242,102 @@ func newAgentCmd() *cobra.Command {
 	runCmd.Flags().StringSliceVar(&tags, "tags", nil, "Capability tags (e.g. vs2022,dotnet10,biztalk)")
 	runCmd.Flags().StringSliceVar(&pathMaps, "path-map", nil, "Path prefix rewrite for WSL/Linux (e.g. C:\\TFS=/mnt/c/TFS)")
 
-	agentCmd.AddCommand(runCmd)
+	// Cross-platform OS service management (Windows Service / Linux systemd)
+	var svcName, svcDisplay string
+	svcCmd := &cobra.Command{
+		Use:       "service <install|uninstall|start|stop|restart|status>",
+		Short:     "Install or manage the DeskCI agent as a Windows Service or Linux systemd unit",
+		Args:      cobra.ExactArgs(1),
+		ValidArgs: []string{"install", "uninstall", "start", "stop", "restart", "status"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg := agent.Config{
+				ServerURL: serverURL,
+				Name:      name,
+				Slots:     slots,
+				Tags:      tags,
+				PathMaps:  parsePathMaps(pathMaps),
+			}
+			msg, err := agent.ControlService(strings.ToLower(args[0]), cfg, svcName, svcDisplay)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Service %s: %s\n", svcNameOrDefault(svcName, name), msg)
+			return nil
+		},
+	}
+	svcCmd.Flags().StringVar(&svcName, "service-name", "", "OS service name (default deskci-agent-<name>)")
+	svcCmd.Flags().StringVar(&svcDisplay, "display-name", "", "OS service display name")
+	svcCmd.Flags().StringVarP(&serverURL, "server", "s", "http://127.0.0.1:5050", "Orchestrator server URL")
+	svcCmd.Flags().StringVarP(&name, "name", "n", "", "Display name for this agent")
+	svcCmd.Flags().IntVar(&slots, "slots", 2, "Concurrent job slots on this agent")
+	svcCmd.Flags().StringSliceVar(&tags, "tags", nil, "Capability tags (e.g. vs2022,dotnet10,biztalk)")
+	svcCmd.Flags().StringSliceVar(&pathMaps, "path-map", nil, "Path prefix rewrite for WSL/Linux (e.g. C:\\TFS=/mnt/c/TFS)")
+
+	agentCmd.AddCommand(runCmd, svcCmd)
 	return agentCmd
+}
+
+func parsePathMaps(pathMaps []string) []runner.PathMapping {
+	var parsed []runner.PathMapping
+	for _, pm := range pathMaps {
+		parts := strings.SplitN(pm, "=", 2)
+		if len(parts) == 2 {
+			parsed = append(parsed, runner.PathMapping{From: parts[0], To: parts[1]})
+		}
+	}
+	return parsed
+}
+
+func svcNameOrDefault(svcName, agentName string) string {
+	if svcName != "" {
+		return svcName
+	}
+	if agentName != "" {
+		return "deskci-agent-" + agentName
+	}
+	return "deskci-agent"
+}
+
+func startWSLAgent(ctx context.Context, distro, binaryPath, serverURL string, slots int, pathMaps []string) {
+	if slots <= 0 {
+		slots = 2
+	}
+	if binaryPath == "" {
+		if exe, err := os.Executable(); err == nil {
+			cand := filepath.Join(filepath.Dir(exe), "deskci-linux-amd64")
+			if _, err := os.Stat(cand); err == nil {
+				binaryPath = cand
+			}
+		}
+	}
+	if binaryPath == "" {
+		log.Printf("[wsl:%s] skipped: deskci-linux-amd64 not found next to deskci.exe (pass --wsl-binary)", distro)
+		return
+	}
+	wslBin := binaryPath
+	if len(wslBin) >= 2 && wslBin[1] == ':' {
+		wslBin = "/mnt/" + strings.ToLower(wslBin[:1]) + strings.ReplaceAll(wslBin[2:], `\`, "/")
+	}
+	if len(pathMaps) == 0 {
+		pathMaps = []string{`C:\=/mnt/c/`}
+	}
+	args := []string{"-d", distro, "--", wslBin, "agent", "run", "--server", serverURL, "--name", "wsl-" + strings.ToLower(distro), "--slots", fmt.Sprintf("%d", slots), "--tags", "linux,wsl"}
+	for _, pm := range pathMaps {
+		args = append(args, "--path-map", pm)
+	}
+	cmd := exec.CommandContext(ctx, "wsl.exe", args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	log.Printf("[wsl:%s] starting companion Linux agent (%s)...", distro, wslBin)
+	if err := cmd.Run(); err != nil && ctx.Err() == nil {
+		log.Printf("[wsl:%s] exited: %v", distro, err)
+	}
 }
 
 func newRunCmd() *cobra.Command {
 	var serverURL, file, workspace string
 	var targets, from, params []string
-	var failFast, watch bool
+	var failFast, noCache, watch bool
 
 	cmd := &cobra.Command{
 		Use:   "run",
@@ -264,6 +351,7 @@ func newRunCmd() *cobra.Command {
 				Targets:      targets,
 				From:         from,
 				FailFast:     failFast,
+				NoCache:      noCache,
 			})
 			resp, err := http.Post(strings.TrimRight(serverURL, "/")+"/api/runs", "application/json", bytes.NewReader(body))
 			if err != nil {
@@ -293,6 +381,7 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringSliceVar(&from, "from", nil, "Build starting from these jobs/stages and all downstream dependents")
 	cmd.Flags().StringSliceVarP(&params, "param", "p", nil, "Parameter override (key=value)")
 	cmd.Flags().BoolVar(&failFast, "fail-fast", false, "Cancel remaining jobs on first failure")
+	cmd.Flags().BoolVar(&noCache, "no-cache", false, "Bypass content-hash input cache and rebuild all selected jobs")
 	cmd.Flags().BoolVar(&watch, "watch", true, "Stream live job status until run finishes")
 	return cmd
 }

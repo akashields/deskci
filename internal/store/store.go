@@ -175,6 +175,14 @@ func (s *Store) migrate() error {
 		value TEXT NOT NULL
 	);
 
+	CREATE TABLE IF NOT EXISTS job_cache (
+		cache_key TEXT PRIMARY KEY,
+		job_id TEXT NOT NULL,
+		run_id TEXT NOT NULL,
+		outputs_json TEXT NOT NULL DEFAULT '{}',
+		created_at DATETIME NOT NULL
+	);
+
 	CREATE TABLE IF NOT EXISTS pipelines (
 		id TEXT PRIMARY KEY,
 		slug TEXT NOT NULL UNIQUE,
@@ -330,6 +338,40 @@ func (s *Store) SetSetting(key, value string) error {
 
 func (s *Store) DeleteSetting(key string) error {
 	_, err := s.db.Exec(`DELETE FROM settings WHERE key = ?`, key)
+	return err
+}
+
+func (s *Store) GetJobCache(cacheKey string) (outputs map[string]string, runID string, ok bool) {
+	if cacheKey == "" {
+		return nil, "", false
+	}
+	var outputsJ string
+	err := s.db.QueryRow(`SELECT outputs_json, run_id FROM job_cache WHERE cache_key = ?`, cacheKey).Scan(&outputsJ, &runID)
+	if err != nil {
+		return nil, "", false
+	}
+	outputs = map[string]string{}
+	_ = json.Unmarshal([]byte(outputsJ), &outputs)
+	return outputs, runID, true
+}
+
+func (s *Store) SetJobCache(cacheKey, jobID, runID string, outputs map[string]string) error {
+	if cacheKey == "" {
+		return nil
+	}
+	if outputs == nil {
+		outputs = map[string]string{}
+	}
+	b, _ := json.Marshal(outputs)
+	_, err := s.db.Exec(`
+		INSERT INTO job_cache (cache_key, job_id, run_id, outputs_json, created_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(cache_key) DO UPDATE SET
+			job_id = excluded.job_id,
+			run_id = excluded.run_id,
+			outputs_json = excluded.outputs_json,
+			created_at = excluded.created_at`,
+		cacheKey, jobID, runID, string(b), time.Now().UTC())
 	return err
 }
 
@@ -610,7 +652,7 @@ func (s *Store) getJobCounts(runID string) (JobCounts, error) {
 			c.Queued += cnt
 		case "leased", "running":
 			c.Running += cnt
-		case "succeeded":
+		case "succeeded", "cached":
 			c.Succeeded += cnt
 		case "failed":
 			c.Failed += cnt

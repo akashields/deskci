@@ -39,6 +39,7 @@ type RawJobRef struct {
 	Condition        string            `yaml:"condition"`
 	Locks            StringList        `yaml:"locks"`
 	Demands          StringList        `yaml:"demands"`
+	Inputs           StringList        `yaml:"inputs"`
 	WorkingDirectory string            `yaml:"workingDirectory"`
 	TimeoutMinutes   int               `yaml:"timeoutMinutes"`
 	ContinueOnError  bool              `yaml:"continueOnError"`
@@ -222,6 +223,7 @@ type Job struct {
 	Condition        string            `json:"condition,omitempty"`
 	Locks            []string          `json:"locks,omitempty"`
 	Demands          []string          `json:"demands,omitempty"`
+	Inputs           []string          `json:"inputs,omitempty"`
 	WorkingDirectory string            `json:"workingDirectory,omitempty"`
 	TimeoutMinutes   int               `json:"timeoutMinutes,omitempty"`
 	ContinueOnError  bool              `json:"continueOnError,omitempty"`

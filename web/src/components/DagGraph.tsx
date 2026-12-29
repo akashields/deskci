@@ -32,6 +32,8 @@ export function StatusIcon({ status, size = 15 }: { status: string; size?: numbe
   switch (status) {
     case 'succeeded':
       return <CheckCircle2 size={size} className="st-icon st-succeeded" />;
+    case 'cached':
+      return <CheckCircle2 size={size} className="st-icon st-cached" />;
     case 'failed':
       return <XCircle size={size} className="st-icon st-failed" />;
     case 'running':

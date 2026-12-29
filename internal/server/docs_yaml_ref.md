@@ -126,6 +126,7 @@ stages:
 | `dependsOn` | `string \| string[]` | No | Upstream **job IDs or stage IDs** (can cross stages for max parallelism). |
 | `locks` | `string \| string[]` | No | Named locks acquired atomically before leasing the job (deadlock-free). |
 | `demands` | `string \| string[]` | No | Agent routing rules: `os=windows`, `os=linux`, `arch=amd64`, `tag=biztalk`, `dotnet=10.0.405`, or bare tag `vs2022`. |
+| `inputs` | `string \| string[]` | No | Content-hash caching globs (supports `**`, e.g. `src/Billing/**`). Skips unchanged jobs as `cached` on TFVC, Git, or plain folders! Bypass per run with `--no-cache`. |
 | `condition` | `string` | No | Job execution condition (`true`, `false`, `eq(a,b)`, `ne(a,b)`). |
 | `workingDirectory` | `string` | No | Relative to the pipeline's `workspaceDir` (or absolute). |
 | `timeoutMinutes` | `int` | No | Kills the entire process tree if exceeded. |
@@ -368,9 +369,18 @@ deskci agent run --server http://127.0.0.1:5050 --name win-biztalk --slots 2 --t
 # Join a WSL / Linux agent with Windows-to-WSL path mapping
 ./deskci-linux-amd64 agent run --server http://<win-host>:5050 --name wsl-1 --slots 2 --path-map "C:\TFS=/mnt/c/TFS"
 
+# All-in-one with an auto-started WSL companion Linux agent
+deskci up --workers 4 --wsl-distro Ubuntu --wsl-slots 2 --open
+
+# Install / manage an agent as a Windows Service or Linux systemd unit
+deskci agent service install --server http://127.0.0.1:5050 --name win-svc-1 --slots 4 --tags vs2022,dotnet10
+deskci agent service start --name win-svc-1
+deskci agent service status --name win-svc-1
+
 # Trigger targeted or downstream-impact builds against the active pipeline
 deskci run --target App_BillingWeb,App_OrderPortal
 deskci run --from Lib_Data --param configuration=Release --fail-fast
+deskci run --no-cache
 
 # Stop DeskCI: press Ctrl+C in its terminal, or from another PowerShell prompt:
 Stop-Process -Name deskci

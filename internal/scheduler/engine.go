@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akashields/deskci/internal/cache"
 	"github.com/akashields/deskci/internal/pipeline"
 	"github.com/akashields/deskci/internal/protocol"
 	"github.com/akashields/deskci/internal/store"
@@ -33,6 +34,7 @@ type StartRunRequest struct {
 	Targets      []string          `json:"targets,omitempty"`
 	From         []string          `json:"from,omitempty"`
 	FailFast     bool              `json:"failFast,omitempty"`
+	NoCache      bool              `json:"noCache,omitempty"`
 }
 
 type LockSnapshot struct {
@@ -53,6 +55,8 @@ type activeRun struct {
 	pipeline    *pipeline.Pipeline
 	jobs        map[string]*store.JobRunRecord
 	included    map[string]bool // jobs included by --target / --from
+	cacheKeys   map[string]string
+	noCache     bool
 	cancelReq   bool
 	failFastHit bool
 }
@@ -470,10 +474,12 @@ func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 	}
 
 	ar := &activeRun{
-		record:   runRec,
-		pipeline: p,
-		jobs:     jobMap,
-		included: included,
+		record:    runRec,
+		pipeline:  p,
+		jobs:      jobMap,
+		included:  included,
+		cacheKeys: make(map[string]string),
+		noCache:   req.NoCache,
 	}
 
 	e.mu.Lock()
@@ -867,6 +873,13 @@ func (e *Engine) handleJobCompleteLocked(p protocol.JobCompletePayload) []protoc
 	_ = e.store.UpdateJobRun(jr)
 	events = append(events, protocol.UIEvent{Type: "job_updated", RunID: p.RunID, JobID: p.JobID, Data: *jr})
 
+	// Persist content-hash cache entry when a job with declared inputs succeeds
+	if p.Status == "succeeded" {
+		if ck := ar.cacheKeys[p.JobID]; ck != "" {
+			_ = e.store.SetJobCache(ck, p.JobID, p.RunID, jr.Outputs)
+		}
+	}
+
 	// Free agent slot
 	if ag, ok := e.agents[jr.AgentID]; ok {
 		delete(ag.activeSlots, jr.SlotIndex)
@@ -927,7 +940,7 @@ func (e *Engine) evaluateRunLocked(ar *activeRun) []store.JobRunRecord {
 			}
 			dep := ar.jobs[depID]
 			switch dep.Status {
-			case "succeeded":
+			case "succeeded", "cached":
 				continue
 			case "failed", "cancelled", "skipped":
 				depBlocked = true
@@ -946,6 +959,31 @@ func (e *Engine) evaluateRunLocked(ar *activeRun) []store.JobRunRecord {
 			_ = e.store.UpdateJobRun(jr)
 			changed = append(changed, *jr)
 		} else if allSatisfied {
+			spec := ar.pipeline.Jobs[jid]
+			if len(spec.Inputs) > 0 {
+				if ck, err := cache.ComputeJobKey(ar.record.WorkspaceDir, spec, ar.cacheKeys); err == nil && ck != "" {
+					if ar.cacheKeys == nil {
+						ar.cacheKeys = make(map[string]string)
+					}
+					ar.cacheKeys[jid] = ck
+					if !ar.noCache {
+						if cachedOuts, cachedFromRun, ok := e.store.GetJobCache(ck); ok {
+							jr.Status = "cached"
+							jr.AgentName = "cache:" + cachedFromRun
+							jr.Outputs = cachedOuts
+							jr.StartedAt = &now
+							jr.FinishedAt = &now
+							for i := range jr.Steps {
+								jr.Steps[i].Status = "cached"
+								_ = e.store.UpdateStepRun(&jr.Steps[i])
+							}
+							_ = e.store.UpdateJobRun(jr)
+							changed = append(changed, *jr)
+							continue
+						}
+					}
+				}
+			}
 			jr.Status = "queued"
 			jr.QueuedAt = &now
 			_ = e.store.UpdateJobRun(jr)
@@ -1327,7 +1365,7 @@ func computeCounts(jobs map[string]*store.JobRunRecord) store.JobCounts {
 			c.Queued++
 		case "leased", "running":
 			c.Running++
-		case "succeeded":
+		case "succeeded", "cached":
 			c.Succeeded++
 		case "failed":
 			c.Failed++

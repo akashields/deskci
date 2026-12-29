@@ -98,6 +98,7 @@
         "condition": { "type": "string", "description": "Optional condition (true, false, eq(a,b), ne(a,b))." },
         "locks": { "$ref": "#/definitions/stringOrList", "description": "Named locks acquired atomically before running." },
         "demands": { "$ref": "#/definitions/stringOrList", "description": "Agent capability requirements (e.g. os=windows, os=linux, tag=biztalk)." },
+        "inputs": { "$ref": "#/definitions/stringOrList", "description": "File paths or globs (supports **). Unchanged inputs + upstream cache keys mark the job 'cached' instead of rebuilding (works on TFVC, Git, or plain folders)." },
         "workingDirectory": { "type": "string" },
         "timeoutMinutes": { "type": "integer", "minimum": 1 },
         "continueOnError": { "type": "boolean" },
