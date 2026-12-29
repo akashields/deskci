@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
+  BookOpen,
   FileCode2,
   GitBranch,
   BarChart3,
@@ -30,9 +31,10 @@ import { LogViewer } from './components/LogViewer';
 import { AgentsPanel } from './components/AgentsPanel';
 import { RunLauncherModal } from './components/RunLauncherModal';
 import { PipelineEditor } from './components/PipelineEditor';
+import { DocsPortal } from './components/DocsPortal';
 
 export default function App() {
-  const [nav, setNav] = useState<'runs' | 'editor' | 'agents'>('runs');
+  const [nav, setNav] = useState<'runs' | 'editor' | 'agents' | 'docs'>('runs');
   const [subTab, setSubTab] = useState<'dag' | 'gantt' | 'artifacts'>('dag');
   const [connected, setConnected] = useState(false);
 
@@ -267,6 +269,12 @@ export default function App() {
               {busySlots}/{totalSlots}
             </span>
           </button>
+          <button
+            className={`nav-tab ${nav === 'docs' ? 'active' : ''}`}
+            onClick={() => setNav('docs')}
+          >
+            <BookOpen size={15} /> Docs
+          </button>
         </nav>
 
         <div className="top-actions">
@@ -284,6 +292,10 @@ export default function App() {
       {nav === 'agents' ? (
         <main className="main-full">
           <AgentsPanel agents={agents} locks={locks} onToggleDrain={handleToggleDrain} />
+        </main>
+      ) : nav === 'docs' ? (
+        <main className="editor-main">
+          <DocsPortal />
         </main>
       ) : nav === 'editor' ? (
         <main className="editor-main">
