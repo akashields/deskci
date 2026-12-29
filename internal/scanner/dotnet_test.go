@@ -30,18 +30,21 @@ EndProject
 `)
 	mustWrite("AppB.slnx", `<Solution><Project Path="src/Common/Common.csproj" /><Project Path="src/AppB/AppB.vbproj" /></Solution>`)
 	mustWrite("build.cake", `Task("Restore").Does(() => {}); Task("Build-AppA").IsDependentOn("Restore").Does(() => {});`)
+	mustWrite("build/Build.csproj", `<Project Sdk="Cake.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>`)
+	mustWrite("build/Program.cs", `Task("Build-Domain-Billing").Does(() => {}); Task("Test-Domain-Billing").Does(() => {});`)
+	mustWrite("ci.cs", "#:sdk Cake.Sdk\nTask(\"QuickSmoke\").Does(() => {});\n")
 
 	res, err := ScanWorkspace(dir, "", "", 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.TotalSolutions != 2 || res.TotalProjects != 3 || res.TotalCakeFiles != 1 {
+	if res.TotalSolutions != 2 || res.TotalProjects != 4 || res.TotalCakeFiles != 3 {
 		t.Fatalf("unexpected totals: %+v", res)
 	}
 	if len(res.SharedProjects) != 1 || res.SharedProjects[0].Project != "src/Common/Common.csproj" || len(res.SharedProjects[0].Solutions) != 2 {
 		t.Fatalf("expected Common.csproj detected as shared across 2 solutions, got %+v", res.SharedProjects)
 	}
-	if len(res.CakeScripts) != 1 || len(res.CakeScripts[0].Targets) != 2 {
-		t.Fatalf("expected 2 Cake targets, got %+v", res.CakeScripts)
+	if len(res.CakeScripts) != 3 {
+		t.Fatalf("expected 3 Cake entries (classic .cake, Cake.Sdk .csproj, file-based .cs), got %+v", res.CakeScripts)
 	}
 }

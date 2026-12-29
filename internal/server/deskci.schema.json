@@ -133,14 +133,17 @@
         "script": { "type": "string", "description": "Default OS shell script." },
         "cake": {
           "type": "object",
-          "description": "Invoke a Cake .NET build target.",
+          "description": "Invoke a Cake .NET build target (supports Cake v6 Cake.Sdk .csproj / .cs files and classic .cake scripts).",
           "required": ["target"],
           "properties": {
+            "project": { "type": "string", "description": "Cake v6 Cake.Sdk / Frosting .csproj path (runs via 'dotnet run --project ... --')." },
+            "noBuild": { "type": "boolean", "description": "Pass --no-build with 'project:' after compiling the Cake runner once in Stage 1 (prevents parallel bin/obj locks)." },
+            "configuration": { "type": "string", "description": "Optional -c Release/Debug passed to dotnet run when using 'project:'." },
+            "script": { "type": "string", "description": "Path to classic build.cake or .NET 10 file-based Cake.Sdk .cs script." },
             "target": { "type": "string", "description": "Cake --target name." },
-            "script": { "type": "string", "description": "Path to build.cake (optional)." },
             "exclusive": { "type": "boolean", "description": "Pass --exclusive so DeskCI controls the dependency DAG." },
             "args": { "type": "string", "description": "Additional CLI arguments passed to Cake." },
-            "command": { "type": "string", "description": "Override base command (default: 'dotnet cake')." }
+            "command": { "type": "string", "description": "Override base command (default: 'dotnet cake' or 'dotnet run')." }
           }
         },
         "publish": {

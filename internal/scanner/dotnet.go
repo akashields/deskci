@@ -33,6 +33,8 @@ type ProjectInfo struct {
 	Name                string   `json:"name"`
 	Path                string   `json:"path"`
 	Kind                string   `json:"kind"` // csproj | vbproj | btproj
+	SDK                 string   `json:"sdk,omitempty"`
+	IsCakeProject       bool     `json:"isCakeProject,omitempty"`
 	TargetFramework     string   `json:"targetFramework,omitempty"`
 	PackageID           string   `json:"packageId,omitempty"`
 	ProjectReferences   []string `json:"projectReferences,omitempty"`
@@ -46,12 +48,14 @@ type SharedProject struct {
 
 type CakeScriptInfo struct {
 	Path    string   `json:"path"`
+	Kind    string   `json:"kind"` // cake | cake-sdk-project | cake-sdk-file
 	Targets []string `json:"targets"`
 }
 
 var (
-	slnProjectRe = regexp.MustCompile(`Project\("\{[^}]+\}"\)\s*=\s*"([^"]+)",\s*"([^"]+)"`)
-	cakeTaskRe   = regexp.MustCompile(`Task\s*\(\s*"([^"]+)"\s*\)`)
+	slnProjectRe   = regexp.MustCompile(`Project\("\{[^}]+\}"\)\s*=\s*"([^"]+)",\s*"([^"]+)"`)
+	cakeTaskRe     = regexp.MustCompile(`Task\s*\(\s*"([^"]+)"\s*\)`)
+	frostingTaskRe = regexp.MustCompile(`\[TaskName\s*\(\s*"([^"]+)"\s*\)\]`)
 )
 
 // ScanWorkspace inspects a directory for .sln/.slnx, .csproj/.vbproj/.btproj, and *.cake files.
@@ -114,9 +118,19 @@ func ScanWorkspace(rootDir, subdir, filter string, maxProjects int) (*WorkspaceS
 					knownPkgIDs[strings.ToLower(proj.PackageID)] = true
 				}
 				knownPkgIDs[strings.ToLower(proj.Name)] = true
+				if proj.IsCakeProject {
+					if cs, ok := scanCakeProjectTargets(filepath.Dir(path), relSlash); ok {
+						cakeScripts = append(cakeScripts, cs)
+					}
+				}
 			}
 		case ".cake":
-			if cs, ok := parseCakeScript(path, relSlash); ok {
+			if cs, ok := parseCakeScript(path, relSlash, "cake"); ok {
+				cakeScripts = append(cakeScripts, cs)
+			}
+		case ".cs":
+			// Detect .NET 10 file-based Cake.Sdk scripts (#:sdk Cake.Sdk)
+			if cs, ok := parseCakeSDKFile(path, relSlash); ok {
 				cakeScripts = append(cakeScripts, cs)
 			}
 		}
@@ -275,6 +289,7 @@ func parseMSBuildProject(rootDir, projAbs, relSlash, kind string) (ProjectInfo, 
 		PackageRefs []refItem `xml:"PackageReference"`
 	}
 	type msbuildDoc struct {
+		SDK        string      `xml:"Sdk,attr"`
 		PropGroups []propGroup `xml:"PropertyGroup"`
 		ItemGroups []itemGroup `xml:"ItemGroup"`
 	}
@@ -286,6 +301,10 @@ func parseMSBuildProject(rootDir, projAbs, relSlash, kind string) (ProjectInfo, 
 		Name: strings.TrimSuffix(filepath.Base(projAbs), filepath.Ext(projAbs)),
 		Path: relSlash,
 		Kind: kind,
+		SDK:  strings.TrimSpace(doc.SDK),
+	}
+	if strings.HasPrefix(strings.ToLower(info.SDK), "cake.sdk") {
+		info.IsCakeProject = true
 	}
 	for _, pg := range doc.PropGroups {
 		if pg.TargetFramework != "" && info.TargetFramework == "" {
@@ -317,6 +336,9 @@ func parseMSBuildProject(rootDir, projAbs, relSlash, kind string) (ProjectInfo, 
 			if pkg.Include == "" {
 				continue
 			}
+			if strings.EqualFold(pkg.Include, "Cake.Frosting") || strings.EqualFold(pkg.Include, "Cake.Sdk") {
+				info.IsCakeProject = true
+			}
 			// Flag internal dogfooded packages (e.g., 1.0.0-* convention)
 			if strings.HasPrefix(pkg.Version, "1.0.0-") || strings.Contains(pkg.Version, "*") {
 				info.InternalPackageRefs = appendUnique(info.InternalPackageRefs, pkg.Include+"@"+pkg.Version)
@@ -326,17 +348,66 @@ func parseMSBuildProject(rootDir, projAbs, relSlash, kind string) (ProjectInfo, 
 	return info, true
 }
 
-func parseCakeScript(path, relSlash string) (CakeScriptInfo, bool) {
+func parseCakeScript(path, relSlash, kind string) (CakeScriptInfo, bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return CakeScriptInfo{}, false
 	}
-	matches := cakeTaskRe.FindAllStringSubmatch(string(b), -1)
+	targets := extractCakeTargets(string(b))
+	return CakeScriptInfo{Path: relSlash, Kind: kind, Targets: targets}, true
+}
+
+func parseCakeSDKFile(path, relSlash string) (CakeScriptInfo, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return CakeScriptInfo{}, false
+	}
+	text := string(b)
+	// Fast check: only inspect .cs files with #:sdk Cake.Sdk directive
+	head := text
+	if len(head) > 512 {
+		head = head[:512]
+	}
+	if !strings.Contains(strings.ToLower(head), "#:sdk cake.sdk") {
+		return CakeScriptInfo{}, false
+	}
+	return CakeScriptInfo{Path: relSlash, Kind: "cake-sdk-file", Targets: extractCakeTargets(text)}, true
+}
+
+func scanCakeProjectTargets(projDir, projRelSlash string) (CakeScriptInfo, bool) {
 	var targets []string
-	for _, m := range matches {
+	_ = filepath.WalkDir(projDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			n := strings.ToLower(d.Name())
+			if n == "bin" || n == "obj" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.EqualFold(filepath.Ext(d.Name()), ".cs") {
+			if b, rerr := os.ReadFile(path); rerr == nil {
+				for _, t := range extractCakeTargets(string(b)) {
+					targets = appendUnique(targets, t)
+				}
+			}
+		}
+		return nil
+	})
+	return CakeScriptInfo{Path: projRelSlash, Kind: "cake-sdk-project", Targets: targets}, true
+}
+
+func extractCakeTargets(text string) []string {
+	var targets []string
+	for _, m := range cakeTaskRe.FindAllStringSubmatch(text, -1) {
 		targets = appendUnique(targets, m[1])
 	}
-	return CakeScriptInfo{Path: relSlash, Targets: targets}, true
+	for _, m := range frostingTaskRe.FindAllStringSubmatch(text, -1) {
+		targets = appendUnique(targets, m[1])
+	}
+	return targets
 }
 
 func appendUnique(dst []string, v string) []string {

@@ -378,28 +378,7 @@ func buildExecCommand(step pipeline.StepSpec, workDir string, vars map[string]st
 		return exec.Command("bash", "-euo", "pipefail", "-c", body), "bash: " + firstLine(body), nil
 
 	case "cake":
-		c := step.Cake
-		baseCmd := expandVars(c.Command, vars)
-		if baseCmd == "" {
-			baseCmd = "dotnet cake"
-		}
-		var sb strings.Builder
-		sb.WriteString(baseCmd)
-		if sc := expandVars(c.Script, vars); sc != "" {
-			sb.WriteString(" ")
-			sb.WriteString(sc)
-		}
-		if tgt := expandVars(c.Target, vars); tgt != "" {
-			sb.WriteString(fmt.Sprintf(` --target="%s"`, tgt))
-		}
-		if c.Exclusive {
-			sb.WriteString(" --exclusive")
-		}
-		if extra := expandVars(c.Args, vars); extra != "" {
-			sb.WriteString(" ")
-			sb.WriteString(extra)
-		}
-		full := sb.String()
+		full := formatCakeCommand(step.Cake, vars)
 		if runtime.GOOS == "windows" {
 			return exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", full), full, nil
 		}
@@ -576,6 +555,55 @@ func resolvePwsh() string {
 		resolvedPwsh = "powershell"
 	})
 	return resolvedPwsh
+}
+
+func formatCakeCommand(c *pipeline.CakeStep, vars map[string]string) string {
+	var sb strings.Builder
+	baseCmd := expandVars(c.Command, vars)
+	proj := expandVars(c.Project, vars)
+	sc := expandVars(c.Script, vars)
+	cfg := expandVars(c.Configuration, vars)
+
+	switch {
+	case baseCmd != "":
+		sb.WriteString(baseCmd)
+		if sc != "" {
+			sb.WriteString(" ")
+			sb.WriteString(sc)
+		}
+	case proj != "":
+		// Cake v6 Cake.Sdk / Frosting .csproj project
+		sb.WriteString(fmt.Sprintf(`dotnet run --project "%s"`, proj))
+		if cfg != "" {
+			sb.WriteString(fmt.Sprintf(` -c "%s"`, cfg))
+		}
+		if c.NoBuild {
+			sb.WriteString(" --no-build")
+		}
+		sb.WriteString(" --")
+	case strings.HasSuffix(strings.ToLower(sc), ".cs"):
+		// .NET 10 file-based Cake.Sdk script (#:sdk Cake.Sdk)
+		sb.WriteString(fmt.Sprintf(`dotnet run "%s" --`, sc))
+	default:
+		// Classic .cake script
+		sb.WriteString("dotnet cake")
+		if sc != "" {
+			sb.WriteString(" ")
+			sb.WriteString(sc)
+		}
+	}
+
+	if tgt := expandVars(c.Target, vars); tgt != "" {
+		sb.WriteString(fmt.Sprintf(` --target="%s"`, tgt))
+	}
+	if c.Exclusive {
+		sb.WriteString(" --exclusive")
+	}
+	if extra := expandVars(c.Args, vars); extra != "" {
+		sb.WriteString(" ")
+		sb.WriteString(extra)
+	}
+	return sb.String()
 }
 
 func firstLine(s string) string {

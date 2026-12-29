@@ -151,8 +151,32 @@ Every step supports common keys: `name`, `condition`, `workingDirectory`, `env` 
 - `bash`: Linux/WSL/macOS `bash -euo pipefail -c`.
 - `script`: Default OS shell (`powershell` on Windows, `sh -e` on Linux/WSL).
 
-### Cake .NET Step (`cake`)
-First-class support for decomposing monolithic Cake builds while keeping targets portable back to Azure DevOps:
+### Cake .NET Step (`cake`) — Cake v6 (`Cake.Sdk`) & Classic `.cake`
+First-class support for **Cake v6 (`Cake.Sdk` `.csproj` projects & `.NET 10` file-based `.cs` scripts)** as well as **classic `.cake` scripts**, keeping build targets portable back to Azure DevOps:
+
+**1. Cake v6 `Cake.Sdk` Project (`.csproj`) — Recommended Parallel Pattern:**
+Compile the Cake build project **once** in Stage 1 (`dotnet build build/Build.csproj -c Release`), then run all parallel downstream jobs with `noBuild: true` so concurrent agent slots never lock `build/bin` or `build/obj` and launch in ~30 ms:
+```yaml
+- name: Build Billing Domain
+  cake:
+    project: build/Build.csproj        # Runs: dotnet run --project "build/Build.csproj" -c "Release" --no-build -- ...
+    configuration: Release
+    noBuild: true                      # Prevents parallel bin/obj collisions across agent slots
+    target: Build-Domain-Billing       # Passed as --target="Build-Domain-Billing"
+    exclusive: true                    # Passes --exclusive so DeskCI owns the DAG!
+    args: "--configuration=${{ parameters.configuration }} --version=$(Build.BuildNumber)"
+```
+
+**2. Cake v6 File-Based Script (`#:sdk Cake.Sdk` `.cs`):**
+```yaml
+- name: Publish
+  cake:
+    script: build.cs                   # .cs suffix automatically uses: dotnet run "build.cs" -- ...
+    target: Publish
+    exclusive: true
+```
+
+**3. Classic `.cake` Script:**
 ```yaml
 - name: Build Billing Domain
   cake:
@@ -160,7 +184,7 @@ First-class support for decomposing monolithic Cake builds while keeping targets
     target: Build-Domain-Billing       # Passed as --target="Build-Domain-Billing"
     exclusive: true                    # Passes --exclusive so DeskCI owns the DAG!
     args: "--configuration=${{ parameters.configuration }} --version=$(Build.BuildNumber)"
-    command: dotnet cake               # Optional override (default: "dotnet cake")
+    command: dotnet cake               # Optional raw command override
 ```
 
 ### Artifact Steps (`publish`, `download`)

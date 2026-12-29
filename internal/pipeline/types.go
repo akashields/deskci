@@ -71,11 +71,14 @@ type StepSpec struct {
 }
 
 type CakeStep struct {
-	Script    string `yaml:"script,omitempty" json:"script,omitempty"`
-	Target    string `yaml:"target" json:"target"`
-	Exclusive bool   `yaml:"exclusive,omitempty" json:"exclusive,omitempty"`
-	Args      string `yaml:"args,omitempty" json:"args,omitempty"`
-	Command   string `yaml:"command,omitempty" json:"command,omitempty"` // optional override, default "dotnet cake"
+	Project       string `yaml:"project,omitempty" json:"project,omitempty"`             // Cake.Sdk .csproj (uses dotnet run --project ... --)
+	Script        string `yaml:"script,omitempty" json:"script,omitempty"`               // Classic .cake or .NET 10 file-based .cs script
+	Target        string `yaml:"target" json:"target"`
+	Exclusive     bool   `yaml:"exclusive,omitempty" json:"exclusive,omitempty"`
+	NoBuild       bool   `yaml:"noBuild,omitempty" json:"noBuild,omitempty"`             // Pass --no-build with Cake.Sdk project (recommended for parallel slots)
+	Configuration string `yaml:"configuration,omitempty" json:"configuration,omitempty"` // Optional -c Release/Debug for Cake.Sdk project
+	Args          string `yaml:"args,omitempty" json:"args,omitempty"`
+	Command       string `yaml:"command,omitempty" json:"command,omitempty"`             // Optional raw command override
 }
 
 type ArtifactStep struct {

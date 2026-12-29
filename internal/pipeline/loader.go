@@ -366,10 +366,12 @@ func rawJobToJob(rj RawJobRef, stageID string, params map[string]any) *Job {
 		s.Script = substituteString(st.Script, params)
 		if st.Cake != nil {
 			c := *st.Cake
-			c.Script = substituteString(c.Script, params)
-			c.Target = substituteString(c.Target, params)
-			c.Args = substituteString(c.Args, params)
-			c.Command = substituteString(c.Command, params)
+			c.Project = substituteString(st.Cake.Project, params)
+			c.Script = substituteString(st.Cake.Script, params)
+			c.Target = substituteString(st.Cake.Target, params)
+			c.Configuration = substituteString(st.Cake.Configuration, params)
+			c.Args = substituteString(st.Cake.Args, params)
+			c.Command = substituteString(st.Cake.Command, params)
 			s.Cake = &c
 		}
 		if st.Publish != nil {

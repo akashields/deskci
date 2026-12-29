@@ -20,10 +20,14 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
 
   // Form states
   const [stepName, setStepName] = useState('Build Target');
+  const [cakeMode, setCakeMode] = useState<'sdk-project' | 'sdk-file' | 'classic'>('sdk-project');
+  const [cakeProject, setCakeProject] = useState('build/Build.csproj');
+  const [cakeConfig, setCakeConfig] = useState('Release');
+  const [cakeNoBuild, setCakeNoBuild] = useState(true);
   const [cakeTarget, setCakeTarget] = useState('Build-Domain');
   const [cakeScript, setCakeScript] = useState('build.cake');
   const [cakeExclusive, setCakeExclusive] = useState(true);
-  const [cakeArgs, setCakeArgs] = useState('--configuration=Release --version=$(Build.BuildNumber)');
+  const [cakeArgs, setCakeArgs] = useState('--version=$(Build.BuildNumber)');
 
   const [pwshScript, setPwshScript] = useState('dotnet build src/MyApp/MyApp.csproj -c Release --no-restore');
   const [condition, setCondition] = useState('');
@@ -46,9 +50,17 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
         const lines = [
           `- name: ${stepName || 'Cake Target'}`,
           `  cake:`,
-          `    target: ${cakeTarget || 'Default'}`,
         ];
-        if (cakeScript.trim()) lines.push(`    script: ${cakeScript.trim()}`);
+        if (cakeMode === 'sdk-project') {
+          lines.push(`    project: ${cakeProject.trim() || 'build/Build.csproj'}`);
+          if (cakeConfig.trim()) lines.push(`    configuration: ${cakeConfig.trim()}`);
+          if (cakeNoBuild) lines.push(`    noBuild: true`);
+        } else if (cakeMode === 'sdk-file') {
+          lines.push(`    script: ${cakeScript.trim() || 'build.cs'}`);
+        } else if (cakeScript.trim()) {
+          lines.push(`    script: ${cakeScript.trim()}`);
+        }
+        lines.push(`    target: ${cakeTarget || 'Default'}`);
         if (cakeExclusive) lines.push(`    exclusive: true`);
         if (cakeArgs.trim()) lines.push(`    args: "${cakeArgs.trim()}"`);
         return lines.join('\n');
@@ -110,7 +122,7 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
       }
     }
   }, [
-    kind, stepName, cakeTarget, cakeScript, cakeExclusive, cakeArgs,
+    kind, stepName, cakeMode, cakeProject, cakeConfig, cakeNoBuild, cakeTarget, cakeScript, cakeExclusive, cakeArgs,
     pwshScript, condition, artName, artPath, jobId, jobDeps, jobLocks, jobDemands,
     stageId, stageDisplay, stageDep,
   ]);
@@ -156,16 +168,53 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
         {kind === 'cake' && (
           <>
             <div className="form-field">
+              <label>Cake Style</label>
+              <select
+                value={cakeMode}
+                onChange={(e) => {
+                  const m = e.target.value as 'sdk-project' | 'sdk-file' | 'classic';
+                  setCakeMode(m);
+                  if (m === 'sdk-file' && cakeScript === 'build.cake') setCakeScript('build.cs');
+                  if (m === 'classic' && cakeScript === 'build.cs') setCakeScript('build.cake');
+                }}
+              >
+                <option value="sdk-project">Cake v6 Cake.Sdk Project (.csproj)</option>
+                <option value="sdk-file">Cake v6 File-Based (.cs)</option>
+                <option value="classic">Classic Cake Script (.cake)</option>
+              </select>
+            </div>
+            <div className="form-field">
               <label>Step Name</label>
               <input value={stepName} onChange={(e) => setStepName(e.target.value)} />
             </div>
+            {cakeMode === 'sdk-project' ? (
+              <>
+                <div className="form-field">
+                  <label>Cake.Sdk Project (.csproj)</label>
+                  <input value={cakeProject} onChange={(e) => setCakeProject(e.target.value)} />
+                </div>
+                <div className="form-field">
+                  <label>Runner Configuration (optional)</label>
+                  <input value={cakeConfig} onChange={(e) => setCakeConfig(e.target.value)} />
+                </div>
+                <label className="checkbox-inline">
+                  <input
+                    type="checkbox"
+                    checked={cakeNoBuild}
+                    onChange={(e) => setCakeNoBuild(e.target.checked)}
+                  />
+                  Pass --no-build (pre-build once in Stage 1 to avoid parallel bin/obj locks)
+                </label>
+              </>
+            ) : (
+              <div className="form-field">
+                <label>{cakeMode === 'sdk-file' ? 'Cake.Sdk File (.cs)' : 'Script File (optional)'}</label>
+                <input value={cakeScript} onChange={(e) => setCakeScript(e.target.value)} />
+              </div>
+            )}
             <div className="form-field">
               <label>Cake Target (--target)</label>
               <input value={cakeTarget} onChange={(e) => setCakeTarget(e.target.value)} />
-            </div>
-            <div className="form-field">
-              <label>Script File (optional)</label>
-              <input value={cakeScript} onChange={(e) => setCakeScript(e.target.value)} />
             </div>
             <label className="checkbox-inline">
               <input

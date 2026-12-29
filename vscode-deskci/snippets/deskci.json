@@ -57,6 +57,21 @@
       "$0"
     ]
   },
+  "DeskCI Cake.Sdk Project Target (v6)": {
+    "prefix": "deskci-cake-sdk",
+    "description": "Insert a Cake v6 Cake.Sdk .csproj target step (--no-build -- --target=... --exclusive)",
+    "body": [
+      "- name: ${1:Cake Build}",
+      "  cake:",
+      "    project: ${2:build/Build.csproj}",
+      "    configuration: ${3:Release}",
+      "    noBuild: ${4|true,false|}",
+      "    target: ${5:Build-Target}",
+      "    exclusive: ${6|true,false|}",
+      "    args: \"${7:--version=$(Build.BuildNumber)}\"",
+      "$0"
+    ]
+  },
   "DeskCI Cake Target Step": {
     "prefix": "deskci-cake",
     "description": "Insert a Cake .NET build target step (--exclusive)",
