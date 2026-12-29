@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -110,7 +111,12 @@ func TestFormatDockerHelmAndKubectlCommands(t *testing.T) {
 		"DESKCI_HELM_EXE":   `C:\tools\helm.exe`,
 	}
 
-	// Docker build inside WSL (translates Windows paths automatically)
+	// Verify Windows -> WSL path conversion on all platforms
+	if got := windowsPathToWSL(`C:\TFS\Dev\src\Billing\Dockerfile`); got != "/mnt/c/TFS/Dev/src/Billing/Dockerfile" {
+		t.Fatalf("windowsPathToWSL got %q", got)
+	}
+
+	// Docker build inside WSL (uses wsl.exe wrapper only on Windows hosts)
 	dCmd, dDesc := formatDockerCommand(&pipeline.DockerStep{
 		Dockerfile: `C:\TFS\Dev\src\Billing\Dockerfile`,
 		Context:    `C:\TFS\Dev\artifacts\publish\Billing`,
@@ -119,15 +125,20 @@ func TestFormatDockerHelmAndKubectlCommands(t *testing.T) {
 		WSLDistro:  "Ubuntu",
 		Push:       true,
 	}, `C:\TFS\Dev`, vars)
-	if dCmd == nil || !containsAll(dDesc, []string{
-		"wsl(Ubuntu)",
-		`docker build -f "/mnt/c/TFS/Dev/src/Billing/Dockerfile"`,
+	expectedDocker := []string{
 		`-t "myacr.azurecr.io/billing:27.1.202612291"`,
 		`--build-arg "VERSION=27.1.202612291"`,
-		`"/mnt/c/TFS/Dev/artifacts/publish/Billing"`,
 		`docker push "myacr.azurecr.io/billing:27.1.202612291"`,
-	}) {
-		t.Fatalf("unexpected docker WSL command: %s", dDesc)
+	}
+	if runtime.GOOS == "windows" {
+		expectedDocker = append(expectedDocker,
+			"wsl(Ubuntu)",
+			`docker build -f "/mnt/c/TFS/Dev/src/Billing/Dockerfile"`,
+			`"/mnt/c/TFS/Dev/artifacts/publish/Billing"`,
+		)
+	}
+	if dCmd == nil || !containsAll(dDesc, expectedDocker) {
+		t.Fatalf("unexpected docker command: %s", dDesc)
 	}
 
 	// Helm upgrade --install with kubeContext guardrail & custom exe path
