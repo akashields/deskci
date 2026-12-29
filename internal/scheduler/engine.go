@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akashields/anvil/internal/pipeline"
-	"github.com/akashields/anvil/internal/protocol"
-	"github.com/akashields/anvil/internal/store"
-	"github.com/akashields/anvil/internal/version"
+	"github.com/akashields/deskci/internal/pipeline"
+	"github.com/akashields/deskci/internal/protocol"
+	"github.com/akashields/deskci/internal/store"
+	"github.com/akashields/deskci/internal/version"
 	"github.com/google/uuid"
 )
 
@@ -220,8 +220,8 @@ func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 	vars["Build.BuildId"] = strconv.FormatInt(buildID, 10)
 	vars["Build.Rev"] = strconv.Itoa(rev)
 	vars["Build.SourcesDirectory"] = wsDir
-	vars["Anvil.Workspace"] = wsDir
-	vars["Anvil.ArtifactsDir"] = artifactsDir
+	vars["DeskCI.Workspace"] = wsDir
+	vars["DeskCI.ArtifactsDir"] = artifactsDir
 	vars["System.ArtifactsDirectory"] = artifactsDir
 
 	dagBytes, _ := json.Marshal(p)
@@ -906,8 +906,8 @@ func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[
 	for k, v := range spec.Variables {
 		vars[k] = v
 	}
-	vars["Anvil.JobId"] = spec.ID
-	vars["Anvil.StageId"] = spec.StageID
+	vars["DeskCI.JobId"] = spec.ID
+	vars["DeskCI.StageId"] = spec.StageID
 	// Upstream job output variables (accessible as $(UpstreamJob.VarName))
 	for _, depID := range spec.DependsOn {
 		if dep, ok := ar.jobs[depID]; ok {

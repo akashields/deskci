@@ -1,0 +1,77 @@
+{
+  "name": "deskci-vscode",
+  "displayName": "DeskCI Pipelines",
+  "description": "Schema validation, autocomplete, snippets, and quick commands for DeskCI local build pipelines (deskci.yml).",
+  "version": "0.1.0",
+  "publisher": "akashields",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Other"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/deskci.yml",
+    "workspaceContains:**/deskci.yaml",
+    "onLanguage:yaml",
+    "onCommand:deskci.validate",
+    "onCommand:deskci.openUI",
+    "onCommand:deskci.runPipeline"
+  ],
+  "main": "./extension.js",
+  "extensionDependencies": [],
+  "contributes": {
+    "yamlValidation": [
+      {
+        "fileMatch": [
+          "deskci.yml",
+          "deskci.yaml",
+          "**/deskci.yml",
+          "**/deskci.yaml",
+          "**/pipelines/*.yml",
+          "**/pipelines/*.yaml",
+          "**/templates/*.yml",
+          "**/templates/*.yaml"
+        ],
+        "url": "./schemas/deskci.schema.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "yaml",
+        "path": "./snippets/deskci.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "deskci.validate",
+        "title": "DeskCI: Validate Pipeline"
+      },
+      {
+        "command": "deskci.openUI",
+        "title": "DeskCI: Open Web UI"
+      },
+      {
+        "command": "deskci.runPipeline",
+        "title": "DeskCI: Run Current Pipeline"
+      }
+    ],
+    "configuration": {
+      "title": "DeskCI Pipelines",
+      "properties": {
+        "deskci.binaryPath": {
+          "type": "string",
+          "default": "deskci",
+          "description": "Path to the deskci executable (e.g. C:\\tools\\deskci.exe or 'deskci' on PATH)."
+        },
+        "deskci.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:5050",
+          "description": "URL of your local DeskCI orchestrator server."
+        }
+      }
+    }
+  }
+}

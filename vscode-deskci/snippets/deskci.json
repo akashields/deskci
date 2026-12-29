@@ -1,7 +1,7 @@
 {
-  "Anvil Root Pipeline": {
-    "prefix": "anvil-pipeline",
-    "description": "Scaffold a root anvil.yml pipeline with build numbering, parameters, and locks",
+  "DeskCI Root Pipeline": {
+    "prefix": "deskci-pipeline",
+    "description": "Scaffold a root deskci.yml pipeline with build numbering, parameters, and locks",
     "body": [
       "name: ${1:My Suite Local Build}",
       "buildNumberFormat: \"${2:27.1.$(Date:yyyyMMdd)$(Rev:r)}\"",
@@ -27,9 +27,9 @@
       "$0"
     ]
   },
-  "Anvil Stage": {
-    "prefix": "anvil-stage",
-    "description": "Insert an Anvil pipeline stage",
+  "DeskCI Stage": {
+    "prefix": "deskci-stage",
+    "description": "Insert an DeskCI pipeline stage",
     "body": [
       "- stage: ${1:StageName}",
       "  displayName: ${2:Stage Display Name}",
@@ -42,9 +42,9 @@
       "$0"
     ]
   },
-  "Anvil Job": {
-    "prefix": "anvil-job",
-    "description": "Insert an Anvil job with dependencies, locks, and demands",
+  "DeskCI Job": {
+    "prefix": "deskci-job",
+    "description": "Insert an DeskCI job with dependencies, locks, and demands",
     "body": [
       "- job: ${1:Job_Name}",
       "  displayName: ${2:Job Display Name}",
@@ -57,8 +57,8 @@
       "$0"
     ]
   },
-  "Anvil Cake Target Step": {
-    "prefix": "anvil-cake",
+  "DeskCI Cake Target Step": {
+    "prefix": "deskci-cake",
     "description": "Insert a Cake .NET build target step (--exclusive)",
     "body": [
       "- name: ${1:Cake Build}",
@@ -70,8 +70,8 @@
       "$0"
     ]
   },
-  "Anvil PowerShell Step": {
-    "prefix": "anvil-pwsh",
+  "DeskCI PowerShell Step": {
+    "prefix": "deskci-pwsh",
     "description": "Insert a PowerShell step",
     "body": [
       "- name: ${1:PowerShell Step}",
@@ -80,8 +80,8 @@
       "$0"
     ]
   },
-  "Anvil Template Matrix": {
-    "prefix": "anvil-matrix",
+  "DeskCI Template Matrix": {
+    "prefix": "deskci-matrix",
     "description": "Insert a template + matrix block for scaling across many domains/apps",
     "body": [
       "- template: ${1:templates/domain.yml}",
@@ -93,9 +93,9 @@
       "$0"
     ]
   },
-  "Anvil Publish Artifact": {
-    "prefix": "anvil-publish",
-    "description": "Publish files or NuPkgs to the Anvil artifact store",
+  "DeskCI Publish Artifact": {
+    "prefix": "deskci-publish",
+    "description": "Publish files or NuPkgs to the DeskCI artifact store",
     "body": [
       "- name: ${1:Publish NuPkgs}",
       "  publish:",
@@ -104,9 +104,9 @@
       "$0"
     ]
   },
-  "Anvil VSO Output Variable": {
-    "prefix": "anvil-vso-var",
-    "description": "Emit an Azure DevOps / Anvil dynamic output variable",
+  "DeskCI VSO Output Variable": {
+    "prefix": "deskci-vso-var",
+    "description": "Emit an Azure DevOps / DeskCI dynamic output variable",
     "body": [
       "Write-Host \"##vso[task.setvariable variable=${1:MyVar};isOutput=true]${2:value}\""
     ]

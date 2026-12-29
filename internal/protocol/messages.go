@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/akashields/anvil/internal/pipeline"
-	"github.com/akashields/anvil/internal/store"
+	"github.com/akashields/deskci/internal/pipeline"
+	"github.com/akashields/deskci/internal/store"
 )
 
 // Envelope wraps every WebSocket message between an agent and the orchestrator.

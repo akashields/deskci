@@ -2,5 +2,5 @@ package server
 
 import _ "embed"
 
-//go:embed anvil.schema.json
-var AnvilSchemaJSON []byte
+//go:embed deskci.schema.json
+var DeskCISchemaJSON []byte

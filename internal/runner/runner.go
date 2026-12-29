@@ -16,9 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/akashields/anvil/internal/pipeline"
-	"github.com/akashields/anvil/internal/protocol"
-	"github.com/akashields/anvil/internal/store"
+	"github.com/akashields/deskci/internal/pipeline"
+	"github.com/akashields/deskci/internal/protocol"
+	"github.com/akashields/deskci/internal/store"
 )
 
 var runtimeVarRe = regexp.MustCompile(`\$\(([A-Za-z0-9_.-]+)\)`)
@@ -58,9 +58,9 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 	for k, v := range job.Variables {
 		vars[k] = v
 	}
-	vars["Anvil.Workspace"] = wsDir
+	vars["DeskCI.Workspace"] = wsDir
 	vars["Build.SourcesDirectory"] = wsDir
-	vars["Anvil.ArtifactsDir"] = artDir
+	vars["DeskCI.ArtifactsDir"] = artDir
 	vars["System.ArtifactsDirectory"] = artDir
 
 	outputs := make(map[string]string)

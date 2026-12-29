@@ -36,19 +36,19 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "go test failed" }
     }
 
-    Write-Host "==> Building Windows binary (dist\anvil.exe)..." -ForegroundColor Cyan
+    Write-Host "==> Building Windows binary (dist\deskci.exe)..." -ForegroundColor Cyan
     $env:CGO_ENABLED = "0"
     $env:GOOS = "windows"
     $env:GOARCH = "amd64"
-    go build -ldflags="-s -w" -o (Join-Path $DistDir "anvil.exe") ./cmd/anvil
+    go build -ldflags="-s -w" -o (Join-Path $DistDir "deskci.exe") ./cmd/deskci
     if ($LASTEXITCODE -ne 0) { throw "Windows build failed" }
 
     if ($CrossCompile) {
-        Write-Host "==> Cross-compiling Linux/WSL binary (dist\anvil-linux-amd64)..." -ForegroundColor Cyan
+        Write-Host "==> Cross-compiling Linux/WSL binary (dist\deskci-linux-amd64)..." -ForegroundColor Cyan
         $env:CGO_ENABLED = "0"
         $env:GOOS = "linux"
         $env:GOARCH = "amd64"
-        go build -ldflags="-s -w" -o (Join-Path $DistDir "anvil-linux-amd64") ./cmd/anvil
+        go build -ldflags="-s -w" -o (Join-Path $DistDir "deskci-linux-amd64") ./cmd/deskci
         if ($LASTEXITCODE -ne 0) { throw "Linux cross-compile failed" }
     }
 } finally {

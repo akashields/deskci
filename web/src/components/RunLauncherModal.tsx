@@ -54,7 +54,7 @@ export const RunLauncherModal: React.FC<RunLauncherModalProps> = ({ meta, onClos
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h3>Run Pipeline: {meta?.pipeline?.name || 'anvil.yml'}</h3>
+          <h3>Run Pipeline: {meta?.pipeline?.name || 'deskci.yml'}</h3>
           <button className="icon-btn" onClick={onClose}>
             <X size={18} />
           </button>

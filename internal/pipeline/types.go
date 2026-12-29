@@ -1,6 +1,6 @@
 package pipeline
 
-// RawPipeline is the YAML representation of an anvil.yml file (or included fragment).
+// RawPipeline is the YAML representation of an deskci.yml file (or included fragment).
 type RawPipeline struct {
 	Name              string            `yaml:"name"`
 	BuildNumberFormat string            `yaml:"buildNumberFormat"`

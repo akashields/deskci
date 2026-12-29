@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/akashields/anvil/internal/protocol"
-	"github.com/akashields/anvil/internal/store"
+	"github.com/akashields/deskci/internal/protocol"
+	"github.com/akashields/deskci/internal/store"
 )
 
 type mockSender struct {
@@ -67,7 +67,7 @@ stages:
         dependsOn: [B]
         steps: [{ pwsh: echo D }]
 `
-	pFile := filepath.Join(dir, "anvil.yml")
+	pFile := filepath.Join(dir, "deskci.yml")
 	if err := os.WriteFile(pFile, []byte(yml), 0o644); err != nil {
 		t.Fatal(err)
 	}

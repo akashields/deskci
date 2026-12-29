@@ -173,7 +173,7 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
                 checked={cakeExclusive}
                 onChange={(e) => setCakeExclusive(e.target.checked)}
               />
-              Pass --exclusive (Anvil orchestrates dependencies)
+              Pass --exclusive (DeskCI orchestrates dependencies)
             </label>
             <div className="form-field">
               <label>Extra Arguments</label>

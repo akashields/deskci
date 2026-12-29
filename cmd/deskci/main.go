@@ -18,13 +18,13 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/akashields/anvil/internal/agent"
-	"github.com/akashields/anvil/internal/pipeline"
-	"github.com/akashields/anvil/internal/protocol"
-	"github.com/akashields/anvil/internal/runner"
-	"github.com/akashields/anvil/internal/scheduler"
-	"github.com/akashields/anvil/internal/server"
-	"github.com/akashields/anvil/internal/store"
+	"github.com/akashields/deskci/internal/agent"
+	"github.com/akashields/deskci/internal/pipeline"
+	"github.com/akashields/deskci/internal/protocol"
+	"github.com/akashields/deskci/internal/runner"
+	"github.com/akashields/deskci/internal/scheduler"
+	"github.com/akashields/deskci/internal/server"
+	"github.com/akashields/deskci/internal/store"
 	"github.com/spf13/cobra"
 )
 
@@ -32,8 +32,8 @@ var versionStr = "0.1.0"
 
 func main() {
 	root := &cobra.Command{
-		Use:     "anvil",
-		Short:   "Anvil — local distributed build orchestrator and agent runner",
+		Use:     "deskci",
+		Short:   "DeskCI — local distributed build orchestrator and agent runner",
 		Version: versionStr,
 	}
 
@@ -70,7 +70,7 @@ func newUpCmd() *cobra.Command {
 				}
 			}
 			if dataDir == "" {
-				dataDir = filepath.Join(workspace, ".anvil")
+				dataDir = filepath.Join(workspace, ".deskci")
 			}
 
 			st, err := store.Open(dataDir)
@@ -92,7 +92,7 @@ func newUpCmd() *cobra.Command {
 			defer stop()
 
 			go func() {
-				log.Printf("Anvil UI & API listening on %s (pipeline: %s)", serverURL, file)
+				log.Printf("DeskCI UI & API listening on %s (pipeline: %s)", serverURL, file)
 				if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 					log.Fatalf("server error: %v", err)
 				}
@@ -123,16 +123,16 @@ func newUpCmd() *cobra.Command {
 			}
 
 			<-ctx.Done()
-			log.Printf("Shutting down Anvil...")
+			log.Printf("Shutting down DeskCI...")
 			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			return httpSrv.Shutdown(shutCtx)
 		},
 	}
 
-	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to anvil.yml pipeline file")
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to deskci.yml pipeline file")
 	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Workspace root directory")
-	cmd.Flags().StringVar(&dataDir, "data", "", "Data directory for SQLite DB & logs (default <workspace>/.anvil)")
+	cmd.Flags().StringVar(&dataDir, "data", "", "Data directory for SQLite DB & logs (default <workspace>/.deskci)")
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:5050", "HTTP listen address (use 0.0.0.0:5050 for LAN agents)")
 	cmd.Flags().IntVar(&workers, "workers", 4, "Number of concurrent local worker slots")
 	cmd.Flags().StringSliceVar(&tags, "tags", nil, "Additional capability tags for the local worker")
@@ -146,7 +146,7 @@ func newServerCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "server",
-		Short: "Run the standalone Anvil orchestrator server & Web UI",
+		Short: "Run the standalone DeskCI orchestrator server & Web UI",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			file = resolveDefaultPipeline(file)
 			if workspace == "" {
@@ -157,7 +157,7 @@ func newServerCmd() *cobra.Command {
 				}
 			}
 			if dataDir == "" {
-				dataDir = filepath.Join(workspace, ".anvil")
+				dataDir = filepath.Join(workspace, ".deskci")
 			}
 
 			st, err := store.Open(dataDir)
@@ -175,7 +175,7 @@ func newServerCmd() *cobra.Command {
 			defer stop()
 
 			go func() {
-				log.Printf("Anvil server listening on %s (Web UI: %s)", listen, serverURL)
+				log.Printf("DeskCI server listening on %s (Web UI: %s)", listen, serverURL)
 				if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 					log.Fatalf("server error: %v", err)
 				}
@@ -188,7 +188,7 @@ func newServerCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&file, "file", "f", "", "Default anvil.yml pipeline file")
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Default deskci.yml pipeline file")
 	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Default workspace directory")
 	cmd.Flags().StringVar(&dataDir, "data", "", "Data directory for SQLite DB & logs")
 	cmd.Flags().StringVar(&listen, "listen", "0.0.0.0:5050", "HTTP listen address")
@@ -198,7 +198,7 @@ func newServerCmd() *cobra.Command {
 func newAgentCmd() *cobra.Command {
 	agentCmd := &cobra.Command{
 		Use:   "agent",
-		Short: "Run and manage Anvil build agents",
+		Short: "Run and manage DeskCI build agents",
 	}
 
 	var serverURL, name string
@@ -207,7 +207,7 @@ func newAgentCmd() *cobra.Command {
 
 	runCmd := &cobra.Command{
 		Use:   "run",
-		Short: "Connect an agent to an Anvil orchestrator and execute jobs",
+		Short: "Connect an agent to an DeskCI orchestrator and execute jobs",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var parsedMaps []runner.PathMapping
 			for _, pm := range pathMaps {
@@ -246,7 +246,7 @@ func newRunCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "run",
-		Short: "Trigger a pipeline run against a running Anvil server",
+		Short: "Trigger a pipeline run against a running DeskCI server",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			paramMap := parseParamFlags(params)
 			body, _ := json.Marshal(scheduler.StartRunRequest{
@@ -295,11 +295,11 @@ func newValidateCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "validate",
-		Short: "Parse and validate anvil.yml includes, templates, matrices, and DAG",
+		Short: "Parse and validate deskci.yml includes, templates, matrices, and DAG",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			file = resolveDefaultPipeline(file)
 			if file == "" {
-				return fmt.Errorf("no anvil.yml found (pass --file)")
+				return fmt.Errorf("no deskci.yml found (pass --file)")
 			}
 			p, err := pipeline.Load(file, parseParamFlags(params))
 			if err != nil {
@@ -314,7 +314,7 @@ func newValidateCmd() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to anvil.yml")
+	cmd.Flags().StringVarP(&file, "file", "f", "", "Path to deskci.yml")
 	cmd.Flags().StringSliceVarP(&params, "param", "p", nil, "Parameter override (key=value)")
 	return cmd
 }
@@ -323,16 +323,16 @@ func newSchemaCmd() *cobra.Command {
 	var outFile string
 	cmd := &cobra.Command{
 		Use:   "schema",
-		Short: "Output the JSON Schema for anvil.yml (for VS Code / Rider / Visual Studio autocomplete)",
+		Short: "Output the JSON Schema for deskci.yml (for VS Code / Rider / Visual Studio autocomplete)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if outFile != "" {
-				if err := os.WriteFile(outFile, server.AnvilSchemaJSON, 0o644); err != nil {
+				if err := os.WriteFile(outFile, server.DeskCISchemaJSON, 0o644); err != nil {
 					return err
 				}
 				fmt.Printf("Wrote schema to %s\n", outFile)
 				return nil
 			}
-			_, err := os.Stdout.Write(server.AnvilSchemaJSON)
+			_, err := os.Stdout.Write(server.DeskCISchemaJSON)
 			return err
 		},
 	}
@@ -389,7 +389,7 @@ func resolveDefaultPipeline(file string) string {
 		abs, _ := filepath.Abs(file)
 		return abs
 	}
-	for _, candidate := range []string{"anvil.yml", "anvil.yaml"} {
+	for _, candidate := range []string{"deskci.yml", "deskci.yaml"} {
 		if _, err := os.Stat(candidate); err == nil {
 			abs, _ := filepath.Abs(candidate)
 			return abs

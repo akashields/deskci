@@ -1,4 +1,4 @@
-module github.com/akashields/anvil
+module github.com/akashields/deskci
 
 go 1.24
 

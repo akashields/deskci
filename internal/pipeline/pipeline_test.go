@@ -86,7 +86,7 @@ stages:
         steps:
           - pwsh: echo libB
 `
-	rootFile := filepath.Join(dir, "anvil.yml")
+	rootFile := filepath.Join(dir, "deskci.yml")
 	if err := os.WriteFile(rootFile, []byte(rootContent), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ stages:
         dependsOn: [B]
         steps: [{ pwsh: echo C }]
 `
-	f := filepath.Join(dir, "anvil.yml")
+	f := filepath.Join(dir, "deskci.yml")
 	if err := os.WriteFile(f, []byte(yamlText), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestLoadWithInMemoryOverride(t *testing.T) {
 	if err := os.WriteFile(incFile, []byte("stages:\n  - stage: Extra\n    jobs:\n      - job: ExtraJob\n        steps: [{ pwsh: echo ok }]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	rootFile := filepath.Join(dir, "anvil.yml")
+	rootFile := filepath.Join(dir, "deskci.yml")
 	if err := os.WriteFile(rootFile, []byte("name: OverrideTest\ninclude: [extra.yml]\nstages:\n  - stage: Base\n    jobs:\n      - job: BaseJob\n        steps: [{ pwsh: echo base }]\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,7 @@ import (
 
 var paramExprRe = regexp.MustCompile(`\$\{\{\s*(?:parameters\.)?([A-Za-z0-9_.-]+)\s*\}\}`)
 
-// Load parses a root anvil.yml file, processes modular includes, expands templates/matrices,
+// Load parses a root deskci.yml file, processes modular includes, expands templates/matrices,
 // applies parameter overrides, and validates the resulting DAG.
 func Load(filePath string, paramOverrides map[string]any) (*Pipeline, error) {
 	return LoadWithOverrides(filePath, paramOverrides, nil)

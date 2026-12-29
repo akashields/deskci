@@ -6,26 +6,26 @@ const path = require('path');
  * @param {vscode.ExtensionContext} context
  */
 function activate(context) {
-  const output = vscode.window.createOutputChannel('Anvil Pipelines');
+  const output = vscode.window.createOutputChannel('DeskCI Pipelines');
 
-  const getConfig = () => vscode.workspace.getConfiguration('anvil');
+  const getConfig = () => vscode.workspace.getConfiguration('deskci');
 
   const resolvePipelineFile = () => {
     const editor = vscode.window.activeTextEditor;
-    if (editor && /anvil\.ya?ml$/i.test(editor.document.fileName)) {
+    if (editor && /deskci\.ya?ml$/i.test(editor.document.fileName)) {
       return editor.document.fileName;
     }
     const folders = vscode.workspace.workspaceFolders;
     if (folders && folders.length > 0) {
-      return path.join(folders[0].uri.fsPath, 'anvil.yml');
+      return path.join(folders[0].uri.fsPath, 'deskci.yml');
     }
-    return editor ? editor.document.fileName : 'anvil.yml';
+    return editor ? editor.document.fileName : 'deskci.yml';
   };
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('anvil.validate', () => {
+    vscode.commands.registerCommand('deskci.validate', () => {
       const cfg = getConfig();
-      const bin = cfg.get('binaryPath', 'anvil');
+      const bin = cfg.get('binaryPath', 'deskci');
       const file = resolvePipelineFile();
       output.show(true);
       output.appendLine(`> ${bin} validate -f "${file}"`);
@@ -34,16 +34,16 @@ function activate(context) {
         if (stdout) output.appendLine(stdout.trim());
         if (stderr) output.appendLine(stderr.trim());
         if (err) {
-          vscode.window.showErrorMessage(`Anvil validation failed: ${stderr || err.message}`);
+          vscode.window.showErrorMessage(`DeskCI validation failed: ${stderr || err.message}`);
         } else {
-          vscode.window.showInformationMessage('Anvil pipeline is valid!');
+          vscode.window.showInformationMessage('DeskCI pipeline is valid!');
         }
       });
     })
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('anvil.openUI', () => {
+    vscode.commands.registerCommand('deskci.openUI', () => {
       const cfg = getConfig();
       const url = cfg.get('serverUrl', 'http://127.0.0.1:5050');
       vscode.env.openExternal(vscode.Uri.parse(url));
@@ -51,12 +51,12 @@ function activate(context) {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand('anvil.runPipeline', () => {
+    vscode.commands.registerCommand('deskci.runPipeline', () => {
       const cfg = getConfig();
-      const bin = cfg.get('binaryPath', 'anvil');
+      const bin = cfg.get('binaryPath', 'deskci');
       const url = cfg.get('serverUrl', 'http://127.0.0.1:5050');
       const file = resolvePipelineFile();
-      const term = vscode.window.createTerminal({ name: 'Anvil Run' });
+      const term = vscode.window.createTerminal({ name: 'DeskCI Run' });
       term.show();
       term.sendText(`${bin} run --server "${url}" -f "${file}" --watch`);
     })

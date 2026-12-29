@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/akashields/anvil/internal/store"
+	"github.com/akashields/deskci/internal/store"
 )
 
 var (

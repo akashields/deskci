@@ -197,7 +197,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({ onSaved }) => {
 
         <div className="editor-sidebar-foot">
           <a href="/api/schema" target="_blank" rel="noreferrer" className="schema-link">
-            Download anvil.schema.json
+            Download deskci.schema.json
           </a>
         </div>
       </aside>

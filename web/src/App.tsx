@@ -241,7 +241,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <Hammer size={20} className="brand-icon" />
-          <span className="brand-name">ANVIL</span>
+          <span className="brand-name">DESKCI</span>
           <span className="brand-sub">{pipelineMeta?.pipeline?.name || 'Local Build Runner'}</span>
         </div>
 

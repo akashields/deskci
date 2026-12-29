@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akashields/anvil/internal/pipeline"
-	"github.com/akashields/anvil/internal/protocol"
-	"github.com/akashields/anvil/internal/scheduler"
-	"github.com/akashields/anvil/internal/store"
+	"github.com/akashields/deskci/internal/pipeline"
+	"github.com/akashields/deskci/internal/protocol"
+	"github.com/akashields/deskci/internal/scheduler"
+	"github.com/akashields/deskci/internal/store"
 	"github.com/gorilla/websocket"
 )
 
@@ -452,7 +452,7 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 				rec := s.engine.RegisterAgent(sender, p)
 				agentID = rec.ID
 				if ack, err := protocol.MakeEnvelope(protocol.MsgRegistered, protocol.RegisteredPayload{
-					ServerID: "anvil-server",
+					ServerID: "deskci-server",
 					Accepted: true,
 				}); err == nil {
 					_ = sender.Send(ack)

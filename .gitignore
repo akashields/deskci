@@ -1,11 +1,11 @@
 # Binaries & build outputs
 /dist/
 *.exe
-/anvil
-/anvil-*
+/deskci
+/deskci-*
 
 # Runtime data
-.anvil/
+.deskci/
 *.db
 *.db-shm
 *.db-wal

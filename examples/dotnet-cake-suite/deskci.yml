@@ -1,4 +1,4 @@
-name: Enterprise .NET Suite (Local Anvil Build)
+name: Enterprise .NET Suite (Local DeskCI Build)
 buildNumberFormat: "27.1.$(Date:yyyyMMdd)$(Rev:r)"
 artifactsDir: artifacts/nupkg
 
@@ -40,7 +40,7 @@ stages:
         steps:
           - name: Initialize Artifacts & Version
             pwsh: |
-              $artDir = "$(Anvil.ArtifactsDir)"
+              $artDir = "$(DeskCI.ArtifactsDir)"
               New-Item -ItemType Directory -Force -Path $artDir | Out-Null
               $esc = [char]27
               Write-Host "$esc[36m==> Preparing suite build $(Build.BuildNumber) (Config: ${{ parameters.configuration }})$esc[0m"
@@ -71,6 +71,6 @@ stages:
             pwsh: |
               $esc = [char]27
               Write-Host "$esc[32m==> Build $(Build.BuildNumber) Complete! Produced packages:$esc[0m"
-              Get-ChildItem "$(Anvil.ArtifactsDir)" -Filter "*.nupkg" -ErrorAction SilentlyContinue | ForEach-Object {
+              Get-ChildItem "$(DeskCI.ArtifactsDir)" -Filter "*.nupkg" -ErrorAction SilentlyContinue | ForEach-Object {
                 Write-Host "  - $($_.Name) ($($_.Length) bytes)"
               }

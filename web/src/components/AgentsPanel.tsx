@@ -18,14 +18,14 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({ agents, locks, onToggl
             online / {agents.length} total)
           </h2>
           <code className="hint-cmd">
-            anvil agent run --server http://&lt;host&gt;:5050 --slots 2 --tags dotnet10
+            deskci agent run --server http://&lt;host&gt;:5050 --slots 2 --tags dotnet10
           </code>
         </div>
 
         {agents.length === 0 ? (
           <div className="empty-state">
-            No agents connected. Start one with <code>anvil agent run</code> or run{' '}
-            <code>anvil up --workers 4</code>.
+            No agents connected. Start one with <code>deskci agent run</code> or run{' '}
+            <code>deskci up --workers 4</code>.
           </div>
         ) : (
           <div className="agent-grid">

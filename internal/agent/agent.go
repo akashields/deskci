@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akashields/anvil/internal/protocol"
-	"github.com/akashields/anvil/internal/runner"
+	"github.com/akashields/deskci/internal/protocol"
+	"github.com/akashields/deskci/internal/runner"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )

@@ -10,8 +10,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/akashields/anvil/internal/pipeline"
-	"github.com/akashields/anvil/internal/store"
+	"github.com/akashields/deskci/internal/pipeline"
+	"github.com/akashields/deskci/internal/store"
 )
 
 type EditorFileInfo struct {
@@ -30,7 +30,7 @@ func (s *Server) registerEditorRoutes() {
 
 func (s *Server) handleGetSchema(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/schema+json")
-	_, _ = w.Write(AnvilSchemaJSON)
+	_, _ = w.Write(DeskCISchemaJSON)
 }
 
 func (s *Server) resolveWorkspaceFile(rel string) (string, error) {
@@ -74,7 +74,7 @@ func (s *Server) handleListEditorFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		if d.IsDir() {
 			name := d.Name()
-			if name == ".git" || name == ".anvil" || name == "node_modules" || name == "bin" || name == "obj" || name == "artifacts" || name == "dist" {
+			if name == ".git" || name == ".deskci" || name == "node_modules" || name == "bin" || name == "obj" || name == "artifacts" || name == "dist" {
 				return filepath.SkipDir
 			}
 			return nil
@@ -188,7 +188,7 @@ func (s *Server) handleValidateDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	rootFile := s.engine.DefaultPipelineFile()
 	if rootFile == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"valid": false, "error": "no root anvil.yml configured"})
+		writeJSON(w, http.StatusOK, map[string]any{"valid": false, "error": "no root deskci.yml configured"})
 		return
 	}
 

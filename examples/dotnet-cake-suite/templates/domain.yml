@@ -9,7 +9,7 @@ steps:
       Write-Host "$esc[36m==> [Cake --exclusive] Building ${{ parameters.name }} against NuPkg version $(Build.BuildNumber)$esc[0m"
       Start-Sleep -Milliseconds 700
       if ("${{ parameters.name }}" -eq "Domain_Orders" -and "${{ parameters.simulateFailure }}" -eq "true") {
-        $flagFile = Join-Path "$(Anvil.Workspace)" ".anvil\orders_failed_once"
+        $flagFile = Join-Path "$(DeskCI.Workspace)" ".deskci\orders_failed_once"
         if (-not (Test-Path $flagFile)) {
           New-Item -ItemType Directory -Force -Path (Split-Path $flagFile) | Out-Null
           "failed" | Set-Content $flagFile

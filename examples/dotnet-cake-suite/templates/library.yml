@@ -7,7 +7,7 @@ steps:
       $esc = [char]27
       $ver = "$(Build.BuildNumber)"
       $proj = "${{ parameters.project }}"
-      $artDir = "$(Anvil.ArtifactsDir)"
+      $artDir = "$(DeskCI.ArtifactsDir)"
       New-Item -ItemType Directory -Force -Path $artDir | Out-Null
       if ((Test-Path $proj) -and (dotnet --list-sdks 2>$null)) {
         Write-Host "$esc[36m==> dotnet pack $proj -c ${{ parameters.configuration }} -p:PackageVersion=$ver$esc[0m"
@@ -17,7 +17,7 @@ steps:
         Write-Host "$esc[36m==> Building & packing ${{ parameters.name }} ($ver) [Config: ${{ parameters.configuration }}]$esc[0m"
         Start-Sleep -Milliseconds 600
         $pkgPath = Join-Path $artDir "${{ parameters.name }}.$ver.nupkg"
-        "Anvil NuPkg ${{ parameters.name }} v$ver" | Set-Content -Path $pkgPath
+        "DeskCI NuPkg ${{ parameters.name }} v$ver" | Set-Content -Path $pkgPath
         Write-Host "$esc[32m  Packed -> $pkgPath$esc[0m"
       }
   - name: Publish NuPkg Artifact
