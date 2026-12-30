@@ -63,10 +63,6 @@ func newUpCmd() *cobra.Command {
 		Use:   "up",
 		Short: "Start orchestrator + local worker agent + Web UI in one command",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if pipelinesDir == "" {
-				pipelinesDir = os.Getenv("DESKCI_PIPELINES_DIR")
-			}
-			file, pipelinesDir, workspace = resolveStartupPaths(file, pipelinesDir, workspace)
 			if dataDir == "" {
 				dataDir = defaultDeskCIHome()
 			}
@@ -77,12 +73,14 @@ func newUpCmd() *cobra.Command {
 			}
 			defer st.Close()
 
-			// Apply persisted settings when CLI flags were not explicitly supplied
-			file, pipelinesDir, workspace = applySavedPathSettings(cmd, st, file, pipelinesDir, workspace)
+			if pipelinesDir == "" {
+				pipelinesDir = os.Getenv("DESKCI_PIPELINES_DIR")
+			}
+			file, pipelinesDir, workspace = initStartupPaths(cmd, st, dataDir, file, pipelinesDir, workspace)
 
 			serverURL := "http://" + normalizeClientHost(listen)
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
-			if pipelinesDir != "" {
+			if pipelinesDir != "" || file != "" || workspace != "" {
 				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
 			}
 			server.AutoRegisterStartupPipeline(st, eng, file, workspace)
@@ -162,10 +160,6 @@ func newServerCmd() *cobra.Command {
 		Use:   "server",
 		Short: "Run the standalone DeskCI orchestrator server & Web UI",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if pipelinesDir == "" {
-				pipelinesDir = os.Getenv("DESKCI_PIPELINES_DIR")
-			}
-			file, pipelinesDir, workspace = resolveStartupPaths(file, pipelinesDir, workspace)
 			if dataDir == "" {
 				dataDir = defaultDeskCIHome()
 			}
@@ -176,11 +170,14 @@ func newServerCmd() *cobra.Command {
 			}
 			defer st.Close()
 
-			file, pipelinesDir, workspace = applySavedPathSettings(cmd, st, file, pipelinesDir, workspace)
+			if pipelinesDir == "" {
+				pipelinesDir = os.Getenv("DESKCI_PIPELINES_DIR")
+			}
+			file, pipelinesDir, workspace = initStartupPaths(cmd, st, dataDir, file, pipelinesDir, workspace)
 
 			serverURL := "http://" + normalizeClientHost(listen)
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
-			if pipelinesDir != "" {
+			if pipelinesDir != "" || file != "" || workspace != "" {
 				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
 			}
 			server.AutoRegisterStartupPipeline(st, eng, file, workspace)
@@ -481,61 +478,130 @@ func watchRun(serverURL, runID string) error {
 	return sc.Err()
 }
 
-func resolveStartupPaths(file, pipelinesDir, workspace string) (string, string, string) {
-	if pipelinesDir != "" {
-		pipelinesDir, _ = filepath.Abs(pipelinesDir)
-		_ = os.MkdirAll(pipelinesDir, 0o755)
-		if file == "" {
-			for _, c := range []string{"deskci.yml", "deskci.yaml"} {
-				cand := filepath.Join(pipelinesDir, c)
-				if _, err := os.Stat(cand); err == nil {
-					file = cand
-					break
-				}
-			}
+// initStartupPaths resolves (file, pipelinesDir, workspace) in priority order:
+//   1. Explicit CLI flags / DESKCI_PIPELINES_DIR
+//   2. Persisted settings or registered pipelines in SQLite (~/.deskci/deskci.db)
+//   3. A deskci.yml sitting directly in the current working directory
+//   4. Interactive first-run prompt (when running in a TTY) — never silently
+//      assumes an unrelated shell directory like F:\Tools\Terminal!
+func initStartupPaths(cmd *cobra.Command, st *store.Store, dataDir, file, pipelinesDir, workspace string) (string, string, string) {
+	explicitFile := cmd.Flags().Changed("file")
+	explicitPipelines := cmd.Flags().Changed("pipelines-dir") || os.Getenv("DESKCI_PIPELINES_DIR") != ""
+	explicitWS := cmd.Flags().Changed("workspace")
+
+	// Step 2: check saved settings & existing registered pipelines in SQLite
+	savedPipelinesDir, _ := st.GetSetting("pipelines_dir")
+	savedFile, _ := st.GetSetting("pipeline_file")
+	savedWS, _ := st.GetSetting("workspace_dir")
+	savedRoot, _ := st.GetSetting("pipelines_root")
+	existingPipelines, _ := st.ListPipelineRecords()
+
+	defaultManagedRoot := savedRoot
+	if defaultManagedRoot == "" {
+		defaultManagedRoot = filepath.Join(dataDir, "pipelines")
+	}
+
+	// If explicit flags were passed, resolve them cleanly
+	if explicitFile || explicitPipelines || explicitWS {
+		if pipelinesDir != "" {
+			pipelinesDir, _ = filepath.Abs(pipelinesDir)
+			_ = os.MkdirAll(pipelinesDir, 0o755)
 			if file == "" {
-				file = filepath.Join(pipelinesDir, "deskci.yml")
+				for _, c := range []string{"deskci.yml", "deskci.yaml"} {
+					cand := filepath.Join(pipelinesDir, c)
+					if _, err := os.Stat(cand); err == nil {
+						file = cand
+						break
+					}
+				}
+			} else if !filepath.IsAbs(file) {
+				file = filepath.Join(pipelinesDir, file)
 			}
-		} else if !filepath.IsAbs(file) {
-			file = filepath.Join(pipelinesDir, file)
-		}
-	} else {
-		file = resolveDefaultPipeline(file)
-		if file != "" {
+		} else if file != "" {
+			file, _ = filepath.Abs(file)
 			pipelinesDir = filepath.Dir(file)
 		}
-	}
-	if workspace == "" {
-		if file != "" && pipelinesDir == filepath.Dir(file) {
+		if workspace == "" && file != "" && pipelinesDir == filepath.Dir(file) {
 			workspace = filepath.Dir(file)
-		} else {
-			workspace, _ = os.Getwd()
 		}
+		if workspace != "" {
+			workspace, _ = filepath.Abs(workspace)
+		}
+		if pipelinesDir == "" {
+			pipelinesDir = defaultManagedRoot
+		}
+		return file, pipelinesDir, workspace
 	}
-	workspace, _ = filepath.Abs(workspace)
-	if pipelinesDir == "" {
-		pipelinesDir = workspace
+
+	// If SQLite already has saved settings or registered pipelines, reuse them directly
+	if savedPipelinesDir != "" || savedFile != "" || savedWS != "" || len(existingPipelines) > 0 {
+		if savedPipelinesDir == "" {
+			savedPipelinesDir = defaultManagedRoot
+		}
+		return savedFile, savedPipelinesDir, savedWS
 	}
-	return file, pipelinesDir, workspace
+
+	// Check if there is an actual deskci.yml right in the current directory
+	if cwdFile := resolveDefaultPipeline(""); cwdFile != "" {
+		cwdDir := filepath.Dir(cwdFile)
+		return cwdFile, cwdDir, cwdDir
+	}
+
+	// Brand-new setup with no flags, no saved state, and no deskci.yml in CWD:
+	// Prompt interactively instead of adopting an arbitrary folder like F:\Tools\Terminal!
+	if isInteractiveTerminal() {
+		reader := bufio.NewReader(os.Stdin)
+		fmt.Println("First-time DeskCI setup (no saved pipelines or deskci.yml in current directory).")
+		fmt.Println("Press Enter to accept defaults; you can change these anytime in the UI Settings tab.")
+		fmt.Println()
+
+		pDir := promptLine(reader, fmt.Sprintf("  Pipelines storage folder [%s]: ", defaultManagedRoot), defaultManagedRoot)
+		if pDir != "" {
+			pDir, _ = filepath.Abs(pDir)
+			_ = os.MkdirAll(pDir, 0o755)
+			_ = st.SetSetting("pipelines_root", pDir)
+			_ = st.SetSetting("pipelines_dir", pDir)
+		}
+
+		wsDir := promptLine(reader, "  Source workspace folder (optional, Enter to set later in UI): ", "")
+		if wsDir != "" {
+			wsDir, _ = filepath.Abs(wsDir)
+			_ = st.SetSetting("workspace_dir", wsDir)
+		}
+
+		pFile := promptLine(reader, "  Root deskci.yml path (optional, Enter to create in UI): ", "")
+		if pFile != "" {
+			if !filepath.IsAbs(pFile) && pDir != "" {
+				pFile = filepath.Join(pDir, pFile)
+			}
+			pFile, _ = filepath.Abs(pFile)
+			_ = st.SetSetting("pipeline_file", pFile)
+		}
+		fmt.Println()
+		return pFile, pDir, wsDir
+	}
+
+	// Non-interactive fallback: use managed ~/.deskci/pipelines and leave workspace blank (never CWD!)
+	_ = os.MkdirAll(defaultManagedRoot, 0o755)
+	return "", defaultManagedRoot, ""
 }
 
-func applySavedPathSettings(cmd *cobra.Command, st *store.Store, file, pipelinesDir, workspace string) (string, string, string) {
-	if !cmd.Flags().Changed("pipelines-dir") && os.Getenv("DESKCI_PIPELINES_DIR") == "" && !cmd.Flags().Changed("file") {
-		if saved, _ := st.GetSetting("pipelines_dir"); saved != "" {
-			pipelinesDir = saved
-		}
+func isInteractiveTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	if err != nil {
+		return false
 	}
-	if !cmd.Flags().Changed("file") && !cmd.Flags().Changed("pipelines-dir") {
-		if saved, _ := st.GetSetting("pipeline_file"); saved != "" {
-			file = saved
-		}
+	return (fi.Mode() & os.ModeCharDevice) != 0
+}
+
+func promptLine(r *bufio.Reader, prompt, defaultVal string) string {
+	fmt.Print(prompt)
+	line, _ := r.ReadString('\n')
+	line = strings.TrimSpace(strings.Trim(strings.TrimSpace(line), `"`))
+	if line == "" {
+		return defaultVal
 	}
-	if !cmd.Flags().Changed("workspace") {
-		if saved, _ := st.GetSetting("workspace_dir"); saved != "" {
-			workspace = saved
-		}
-	}
-	return file, pipelinesDir, workspace
+	return line
 }
 
 func defaultDeskCIHome() string {
