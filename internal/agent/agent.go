@@ -273,6 +273,11 @@ func detectCapabilities() map[string]string {
 	if _, err := exec.LookPath("msbuild"); err == nil {
 		caps["msbuild"] = "true"
 	}
+	if _, err := exec.LookPath("devenv.com"); err == nil {
+		caps["devenv"] = "true"
+	} else if _, err := exec.LookPath("devenv"); err == nil {
+		caps["devenv"] = "true"
+	}
 	if _, err := exec.LookPath("bash"); err == nil {
 		caps["bash"] = "true"
 	}

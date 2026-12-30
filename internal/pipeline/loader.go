@@ -378,6 +378,28 @@ func rawJobToJob(rj RawJobRef, stageID string, params map[string]any) *Job {
 			c.Command = substituteString(st.Cake.Command, params)
 			s.Cake = &c
 		}
+		if st.MSBuild != nil {
+			m := *st.MSBuild
+			m.Project = substituteString(m.Project, params)
+			m.Targets = substituteSlice(m.Targets, params)
+			m.Configuration = substituteString(m.Configuration, params)
+			m.Platform = substituteString(m.Platform, params)
+			m.Properties = substituteMap(m.Properties, params)
+			m.MSBuildPath = substituteString(m.MSBuildPath, params)
+			m.Args = substituteString(m.Args, params)
+			s.MSBuild = &m
+		}
+		if st.Devenv != nil {
+			dv := *st.Devenv
+			dv.Solution = substituteString(dv.Solution, params)
+			dv.Action = substituteString(dv.Action, params)
+			dv.Configuration = substituteString(dv.Configuration, params)
+			dv.Project = substituteString(dv.Project, params)
+			dv.Out = substituteString(dv.Out, params)
+			dv.DevenvPath = substituteString(dv.DevenvPath, params)
+			dv.Args = substituteString(dv.Args, params)
+			s.Devenv = &dv
+		}
 		if st.Docker != nil {
 			d := *st.Docker
 			d.Action = substituteString(d.Action, params)

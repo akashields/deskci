@@ -65,6 +65,70 @@ func TestCopyArchiveAndToolSteps(t *testing.T) {
 	}
 }
 
+func TestFormatMSBuildAndDevenvCommands(t *testing.T) {
+	vars := map[string]string{
+		"Build.BuildNumber": "27.1.202612291",
+		"DESKCI_DEVENV_EXE": `C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\devenv.exe`,
+	}
+
+	// MSBuild with explicit step-level msbuildPath override (e.g. older MSBuild 15)
+	mbOverride := formatMSBuildCommand(&pipeline.MSBuildStep{
+		MSBuildPath:   `C:\Program Files (x86)\Microsoft Visual Studio\2017\BuildTools\MSBuild\15.0\Bin\MSBuild.exe`,
+		Project:       "legacy/LegacySuite.sln",
+		Targets:       pipeline.StringList{"Restore", "Build"},
+		Configuration: "Release",
+		Platform:      "Any CPU",
+		Properties:    map[string]string{"Version": "$(Build.BuildNumber)"},
+		Args:          "-m",
+	}, vars)
+	if !containsAll(mbOverride, []string{
+		`"C:\Program Files (x86)\Microsoft Visual Studio\2017\BuildTools\MSBuild\15.0\Bin\MSBuild.exe" "legacy/LegacySuite.sln"`,
+		`-t:Restore;Build`,
+		`-p:Configuration="Release"`,
+		`-p:Platform="Any CPU"`,
+		`-p:Version="27.1.202612291"`,
+		`-m`,
+	}) {
+		t.Fatalf("unexpected msbuild override command: %s", mbOverride)
+	}
+
+	// MSBuild fallback to PATH when neither step msbuildPath nor DESKCI_MSBUILD_EXE is set
+	mbDefault := formatMSBuildCommand(&pipeline.MSBuildStep{
+		Project:       "build/Custom.msbuildproj",
+		Configuration: "Debug",
+	}, vars)
+	if mbDefault != `msbuild "build/Custom.msbuildproj" -p:Configuration="Debug"` {
+		t.Fatalf("unexpected msbuild default command: %s", mbDefault)
+	}
+
+	// Devenv using DESKCI_DEVENV_EXE setting, /Rebuild, /Project, and /Out
+	dvCmd := formatDevenvCommand(&pipeline.DevenvStep{
+		Solution:      "legacy/LegacyApp.sln",
+		Action:        "rebuild",
+		Configuration: "Release|Any CPU",
+		Project:       "LegacyApp.Web",
+		Out:           "artifacts/devenv.log",
+	}, vars)
+	if !containsAll(dvCmd, []string{
+		`"C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\devenv.exe" "legacy/LegacyApp.sln"`,
+		`/Rebuild "Release|Any CPU"`,
+		`/Project "LegacyApp.Web"`,
+		`/Out "artifacts/devenv.log"`,
+	}) {
+		t.Fatalf("unexpected devenv command: %s", dvCmd)
+	}
+
+	// Verify preferDevenvCom swaps devenv.exe -> devenv.com when sibling exists
+	dir := t.TempDir()
+	fakeExe := filepath.Join(dir, "devenv.exe")
+	fakeCom := filepath.Join(dir, "devenv.com")
+	_ = os.WriteFile(fakeExe, []byte{}, 0o644)
+	_ = os.WriteFile(fakeCom, []byte{}, 0o644)
+	if got := preferDevenvCom(fakeExe); got != fakeCom {
+		t.Fatalf("expected preferDevenvCom to return %s, got %s", fakeCom, got)
+	}
+}
+
 func TestFormatCakeCommand(t *testing.T) {
 	vars := map[string]string{"Build.BuildNumber": "27.1.202612291"}
 

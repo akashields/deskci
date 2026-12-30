@@ -422,6 +422,28 @@ func buildExecCommand(step pipeline.StepSpec, workDir string, vars map[string]st
 		}
 		return exec.Command("sh", "-c", full), full, nil
 
+	case "msbuild":
+		full := formatMSBuildCommand(step.MSBuild, vars)
+		if runtime.GOOS == "windows" {
+			psCmd := full
+			if strings.HasPrefix(psCmd, `"`) {
+				psCmd = "& " + psCmd
+			}
+			return exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", psCmd), full, nil
+		}
+		return exec.Command("sh", "-c", full), full, nil
+
+	case "devenv":
+		full := formatDevenvCommand(step.Devenv, vars)
+		if runtime.GOOS == "windows" {
+			psCmd := full
+			if strings.HasPrefix(psCmd, `"`) {
+				psCmd = "& " + psCmd
+			}
+			return exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", psCmd), full, nil
+		}
+		return exec.Command("sh", "-c", full), full, nil
+
 	case "docker":
 		cmd, desc := formatDockerCommand(step.Docker, workDir, vars)
 		return cmd, desc, nil
@@ -987,6 +1009,112 @@ func formatCakeCommand(c *pipeline.CakeStep, vars map[string]string) string {
 		sb.WriteString(" --exclusive")
 	}
 	if extra := expandVars(c.Args, vars); extra != "" {
+		sb.WriteString(" ")
+		sb.WriteString(extra)
+	}
+	return sb.String()
+}
+
+func formatMSBuildCommand(m *pipeline.MSBuildStep, vars map[string]string) string {
+	rawExe := strings.TrimSpace(expandVars(m.MSBuildPath, vars))
+	if rawExe == "" {
+		rawExe = resolveToolExe("msbuild", "DESKCI_MSBUILD_EXE", vars)
+	}
+	exe := quoteTool(rawExe)
+
+	var sb strings.Builder
+	sb.WriteString(exe)
+	if proj := strings.TrimSpace(expandVars(m.Project, vars)); proj != "" {
+		sb.WriteString(fmt.Sprintf(` "%s"`, proj))
+	}
+	if len(m.Targets) > 0 {
+		var expanded []string
+		for _, t := range m.Targets {
+			if tv := strings.TrimSpace(expandVars(t, vars)); tv != "" {
+				expanded = append(expanded, tv)
+			}
+		}
+		if len(expanded) > 0 {
+			sb.WriteString(fmt.Sprintf(` -t:%s`, strings.Join(expanded, ";")))
+		}
+	}
+	if cfg := strings.TrimSpace(expandVars(m.Configuration, vars)); cfg != "" {
+		sb.WriteString(fmt.Sprintf(` -p:Configuration="%s"`, cfg))
+	}
+	if plat := strings.TrimSpace(expandVars(m.Platform, vars)); plat != "" {
+		sb.WriteString(fmt.Sprintf(` -p:Platform="%s"`, plat))
+	}
+	if len(m.Properties) > 0 {
+		keys := make([]string, 0, len(m.Properties))
+		for k := range m.Properties {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			sb.WriteString(fmt.Sprintf(` -p:%s="%s"`, k, expandVars(m.Properties[k], vars)))
+		}
+	}
+	if extra := strings.TrimSpace(expandVars(m.Args, vars)); extra != "" {
+		sb.WriteString(" ")
+		sb.WriteString(extra)
+	}
+	return sb.String()
+}
+
+// preferDevenvCom swaps ...\devenv.exe to sibling ...\devenv.com when it exists
+// so Visual Studio build output streams to stdout/stderr instead of spawning the GUI.
+func preferDevenvCom(exe string) string {
+	lower := strings.ToLower(exe)
+	if !strings.HasSuffix(lower, "devenv.exe") {
+		return exe
+	}
+	comPath := exe[:len(exe)-4] + ".com"
+	if info, err := os.Stat(comPath); err == nil && !info.IsDir() {
+		return comPath
+	}
+	return exe
+}
+
+func formatDevenvCommand(d *pipeline.DevenvStep, vars map[string]string) string {
+	rawExe := strings.TrimSpace(expandVars(d.DevenvPath, vars))
+	if rawExe == "" {
+		defaultExe := "devenv.com"
+		if runtime.GOOS != "windows" {
+			defaultExe = "devenv"
+		}
+		rawExe = resolveToolExe(defaultExe, "DESKCI_DEVENV_EXE", vars)
+	}
+	rawExe = preferDevenvCom(rawExe)
+	exe := quoteTool(rawExe)
+
+	action := strings.ToLower(strings.TrimSpace(expandVars(d.Action, vars)))
+	switch action {
+	case "rebuild":
+		action = "/Rebuild"
+	case "clean":
+		action = "/Clean"
+	case "deploy":
+		action = "/Deploy"
+	default:
+		action = "/Build"
+	}
+
+	var sb strings.Builder
+	sb.WriteString(exe)
+	if sln := strings.TrimSpace(expandVars(d.Solution, vars)); sln != "" {
+		sb.WriteString(fmt.Sprintf(` "%s"`, sln))
+	}
+	sb.WriteString(" " + action)
+	if cfg := strings.TrimSpace(expandVars(d.Configuration, vars)); cfg != "" {
+		sb.WriteString(fmt.Sprintf(` "%s"`, cfg))
+	}
+	if proj := strings.TrimSpace(expandVars(d.Project, vars)); proj != "" {
+		sb.WriteString(fmt.Sprintf(` /Project "%s"`, proj))
+	}
+	if out := strings.TrimSpace(expandVars(d.Out, vars)); out != "" {
+		sb.WriteString(fmt.Sprintf(` /Out "%s"`, out))
+	}
+	if extra := strings.TrimSpace(expandVars(d.Args, vars)); extra != "" {
 		sb.WriteString(" ")
 		sb.WriteString(extra)
 	}

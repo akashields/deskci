@@ -149,6 +149,33 @@
             "command": { "type": "string", "description": "Override base command (default: 'dotnet cake' or 'dotnet run')." }
           }
         },
+        "msbuild": {
+          "type": "object",
+          "description": "Invoke MSBuild on a solution, project, or MSBuild script. Supports a step-level msbuildPath override for mixed MSBuild versions.",
+          "properties": {
+            "project": { "type": "string", "description": "Path to .sln, .slnx, .csproj, .vbproj, .msbuildproj, or MSBuild script." },
+            "targets": { "$ref": "#/definitions/stringOrList", "description": "MSBuild target(s) passed via -t:Target1;Target2." },
+            "configuration": { "type": "string", "description": "Configuration passed as -p:Configuration=\"...\"." },
+            "platform": { "type": "string", "description": "Platform passed as -p:Platform=\"...\"." },
+            "properties": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Additional MSBuild properties emitted as -p:Key=\"Value\"." },
+            "msbuildPath": { "type": "string", "description": "Optional step-level path to MSBuild.exe (overrides Settings msbuildExe and PATH)." },
+            "args": { "type": "string", "description": "Additional CLI arguments." }
+          }
+        },
+        "devenv": {
+          "type": "object",
+          "description": "Invoke Visual Studio devenv.com / devenv.exe to build legacy .NET Framework solutions or projects.",
+          "required": ["solution"],
+          "properties": {
+            "solution": { "type": "string", "description": "Path to .sln, .slnx, .csproj, or .vbproj." },
+            "action": { "type": "string", "enum": ["build", "rebuild", "clean", "deploy"], "default": "build" },
+            "configuration": { "type": "string", "description": "Solution configuration, e.g. 'Release' or 'Release|Any CPU'." },
+            "project": { "type": "string", "description": "Optional single project name passed as /Project." },
+            "out": { "type": "string", "description": "Optional log file path passed as /Out." },
+            "devenvPath": { "type": "string", "description": "Optional step-level path to devenv.exe / devenv.com (overrides Settings devenvExe and PATH)." },
+            "args": { "type": "string", "description": "Additional CLI arguments." }
+          }
+        },
         "docker": {
           "type": "object",
           "description": "Build and optionally push a Linux container image (optionally executed directly inside WSL via wslDistro).",

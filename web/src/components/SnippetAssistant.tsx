@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { PlusCircle, Sparkles, X } from 'lucide-react';
+import { FolderOpen, PlusCircle, Sparkles, X } from 'lucide-react';
+import { api } from '../api';
 
 interface SnippetAssistantProps {
   availableJobs: string[];
@@ -8,7 +9,20 @@ interface SnippetAssistantProps {
   onClose: () => void;
 }
 
-type SnippetKind = 'cake' | 'pwsh' | 'docker' | 'helm' | 'kubectl' | 'publish' | 'download' | 'job' | 'stage';
+type SnippetKind =
+  | 'wizard'
+  | 'dotnet'
+  | 'msbuild'
+  | 'devenv'
+  | 'cake'
+  | 'pwsh'
+  | 'docker'
+  | 'helm'
+  | 'kubectl'
+  | 'publish'
+  | 'download'
+  | 'job'
+  | 'stage';
 
 export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
   availableJobs,
@@ -53,6 +67,49 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
   const [k8sAcrServer, setK8sAcrServer] = useState('myacr.azurecr.io');
   const [k8sPath, setK8sPath] = useState('deploy/overlays/dev');
 
+  // Dotnet / .sln Wizard / MSBuild / devenv states
+  const [slnPath, setSlnPath] = useState('Suite.slnx');
+  const [wizardTool, setWizardTool] = useState<'dotnet' | 'msbuild' | 'devenv'>('dotnet');
+  const [wizardConfig, setWizardConfig] = useState('Release');
+  const [wizRestore, setWizRestore] = useState(true);
+  const [wizBuild, setWizBuild] = useState(true);
+  const [wizTest, setWizTest] = useState(true);
+  const [wizPublish, setWizPublish] = useState(false);
+  const [wizOutputDir, setWizOutputDir] = useState('$(DeskCI.ArtifactsDir)');
+  const [wizPickerError, setWizPickerError] = useState<string | null>(null);
+
+  const [dotnetCmd, setDotnetCmd] = useState<'restore' | 'build' | 'test' | 'publish' | 'pack'>('build');
+  const [dotnetTarget, setDotnetTarget] = useState('src/MyApp/MyApp.csproj');
+  const [dotnetConfig, setDotnetConfig] = useState('Release');
+  const [dotnetNoRestore, setDotnetNoRestore] = useState(true);
+  const [dotnetNoBuild, setDotnetNoBuild] = useState(false);
+  const [dotnetOutput, setDotnetOutput] = useState('$(DeskCI.ArtifactsDir)');
+  const [dotnetArgs, setDotnetArgs] = useState('');
+
+  const [msbuildProject, setMsbuildProject] = useState('legacy/LegacySuite.sln');
+  const [msbuildTargets, setMsbuildTargets] = useState('Restore, Build');
+  const [msbuildConfig, setMsbuildConfig] = useState('Release');
+  const [msbuildPlatform, setMsbuildPlatform] = useState('Any CPU');
+  const [msbuildPath, setMsbuildPath] = useState('');
+  const [msbuildArgs, setMsbuildArgs] = useState('-m');
+
+  const [devenvSolution, setDevenvSolution] = useState('legacy/LegacyApp.sln');
+  const [devenvAction, setDevenvAction] = useState<'build' | 'rebuild' | 'clean' | 'deploy'>('build');
+  const [devenvConfig, setDevenvConfig] = useState('Release|Any CPU');
+  const [devenvProject, setDevenvProject] = useState('');
+  const [devenvOut, setDevenvOut] = useState('');
+  const [devenvPath, setDevenvPath] = useState('');
+
+  const pickPath = async (title: string, filter: string, current: string, onSelect: (p: string) => void) => {
+    setWizPickerError(null);
+    try {
+      const res = await api.pickFile(title, filter, current);
+      if (res.path) onSelect(res.path);
+    } catch (e) {
+      setWizPickerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const [jobId, setJobId] = useState('App_NewService');
   const [jobDeps, setJobDeps] = useState<string[]>([]);
   const [jobLocks, setJobLocks] = useState<string[]>([]);
@@ -64,6 +121,133 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
 
   const snippet = useMemo(() => {
     switch (kind) {
+      case 'wizard': {
+        const target = (slnPath.trim() || 'Suite.slnx').replace(/\\/g, '/');
+        const cfg = wizardConfig.trim() || 'Release';
+        const outDir = wizOutputDir.trim() || '$(DeskCI.ArtifactsDir)';
+        const blocks: string[] = [];
+
+        if (wizardTool === 'dotnet') {
+          if (wizRestore) {
+            blocks.push(
+              [`- name: Restore Solution`, `  pwsh: dotnet restore "${target}"`].join('\n')
+            );
+          }
+          if (wizBuild) {
+            const noRest = wizRestore ? ' --no-restore' : '';
+            blocks.push(
+              [`- name: Build Solution`, `  pwsh: dotnet build "${target}" -c ${cfg}${noRest}`].join('\n')
+            );
+          }
+          if (wizTest) {
+            const noBld = wizBuild ? ' --no-build' : '';
+            blocks.push(
+              [`- name: Test Solution`, `  pwsh: dotnet test "${target}" -c ${cfg}${noBld}`].join('\n')
+            );
+          }
+          if (wizPublish) {
+            const noBld = wizBuild ? ' --no-build' : '';
+            blocks.push(
+              [
+                `- name: Publish Solution`,
+                `  pwsh: dotnet publish "${target}" -c ${cfg}${noBld} -o "${outDir}"`,
+              ].join('\n')
+            );
+          }
+        } else if (wizardTool === 'msbuild') {
+          const targets: string[] = [];
+          if (wizRestore) targets.push('Restore');
+          if (wizBuild) targets.push('Build');
+          if (targets.length === 0) targets.push('Build');
+          const lines = [
+            `- name: MSBuild (${targets.join(', ')})`,
+            `  msbuild:`,
+            `    project: "${target}"`,
+            `    targets: [${targets.join(', ')}]`,
+            `    configuration: "${cfg}"`,
+          ];
+          if (msbuildPath.trim()) lines.push(`    msbuildPath: "${msbuildPath.trim()}"`);
+          blocks.push(lines.join('\n'));
+          if (wizTest) {
+            blocks.push(
+              [`- name: Test Solution`, `  pwsh: dotnet test "${target}" -c ${cfg} --no-build`].join('\n')
+            );
+          }
+          if (wizPublish) {
+            blocks.push(
+              [
+                `- name: Publish Solution`,
+                `  msbuild:`,
+                `    project: "${target}"`,
+                `    targets: [Publish]`,
+                `    configuration: "${cfg}"`,
+                `    properties:`,
+                `      PublishDir: "${outDir}"`,
+                ...(msbuildPath.trim() ? [`    msbuildPath: "${msbuildPath.trim()}"`] : []),
+              ].join('\n')
+            );
+          }
+        } else {
+          const lines = [
+            `- name: Build with Visual Studio (devenv)`,
+            `  devenv:`,
+            `    solution: "${target}"`,
+            `    action: ${devenvAction}`,
+            `    configuration: "${cfg}"`,
+          ];
+          if (devenvPath.trim()) lines.push(`    devenvPath: "${devenvPath.trim()}"`);
+          blocks.push(lines.join('\n'));
+        }
+        return blocks.length > 0 ? blocks.join('\n\n') : '# Select at least one step above';
+      }
+      case 'dotnet': {
+        const tgt = dotnetTarget.trim() || 'src/MyApp/MyApp.csproj';
+        const cfg = dotnetConfig.trim() || 'Release';
+        const parts = [`dotnet ${dotnetCmd} "${tgt}"`];
+        if (dotnetCmd !== 'restore') parts.push(`-c ${cfg}`);
+        if (dotnetNoRestore && dotnetCmd !== 'restore') parts.push('--no-restore');
+        if (dotnetNoBuild && (dotnetCmd === 'test' || dotnetCmd === 'publish' || dotnetCmd === 'pack')) {
+          parts.push('--no-build');
+        }
+        if ((dotnetCmd === 'publish' || dotnetCmd === 'pack') && dotnetOutput.trim()) {
+          parts.push(`-o "${dotnetOutput.trim()}"`);
+        }
+        if (dotnetArgs.trim()) parts.push(dotnetArgs.trim());
+        return [
+          `- name: ${stepName || `dotnet ${dotnetCmd}`}`,
+          `  pwsh: ${parts.join(' ')}`,
+        ].join('\n');
+      }
+      case 'msbuild': {
+        const lines = [
+          `- name: ${stepName || 'MSBuild'}`,
+          `  msbuild:`,
+          `    project: "${msbuildProject.trim() || 'Suite.sln'}"`,
+        ];
+        const tlist = msbuildTargets
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (tlist.length > 0) lines.push(`    targets: [${tlist.join(', ')}]`);
+        if (msbuildConfig.trim()) lines.push(`    configuration: "${msbuildConfig.trim()}"`);
+        if (msbuildPlatform.trim()) lines.push(`    platform: "${msbuildPlatform.trim()}"`);
+        if (msbuildPath.trim()) lines.push(`    msbuildPath: "${msbuildPath.trim()}"`);
+        if (msbuildArgs.trim()) lines.push(`    args: "${msbuildArgs.trim()}"`);
+        return lines.join('\n');
+      }
+      case 'devenv': {
+        const lines = [
+          `- name: ${stepName || 'Visual Studio Build'}`,
+          `  devenv:`,
+          `    solution: "${devenvSolution.trim() || 'Legacy.sln'}"`,
+          `    action: ${devenvAction}`,
+        ];
+        if (devenvConfig.trim()) lines.push(`    configuration: "${devenvConfig.trim()}"`);
+        if (devenvProject.trim()) lines.push(`    project: "${devenvProject.trim()}"`);
+        if (devenvOut.trim()) lines.push(`    out: "${devenvOut.trim()}"`);
+        if (devenvPath.trim()) lines.push(`    devenvPath: "${devenvPath.trim()}"`);
+        return lines.join('\n');
+      }
       case 'cake': {
         const lines = [
           `- name: ${stepName || 'Cake Target'}`,
@@ -192,7 +376,12 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
       }
     }
   }, [
-    kind, stepName, cakeMode, cakeProject, cakeConfig, cakeNoBuild, cakeTarget, cakeScript, cakeExclusive, cakeArgs,
+    kind, stepName,
+    slnPath, wizardTool, wizardConfig, wizRestore, wizBuild, wizTest, wizPublish, wizOutputDir,
+    dotnetCmd, dotnetTarget, dotnetConfig, dotnetNoRestore, dotnetNoBuild, dotnetOutput, dotnetArgs,
+    msbuildProject, msbuildTargets, msbuildConfig, msbuildPlatform, msbuildPath, msbuildArgs,
+    devenvSolution, devenvAction, devenvConfig, devenvProject, devenvOut, devenvPath,
+    cakeMode, cakeProject, cakeConfig, cakeNoBuild, cakeTarget, cakeScript, cakeExclusive, cakeArgs,
     pwshScript, condition, dockerfile, dockerContext, dockerTag, dockerWSL, dockerPush,
     helmRelease, helmChart, kubeContext, kubeNamespace, helmValues,
     k8sMode, k8sSecretName, k8sAcrServer, k8sPath,
@@ -219,6 +408,10 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
       <div className="assistant-tabs">
         {(
           [
+            ['wizard', '.sln Wizard'],
+            ['dotnet', 'dotnet'],
+            ['msbuild', 'MSBuild'],
+            ['devenv', 'devenv'],
             ['cake', 'Cake'],
             ['pwsh', 'PowerShell'],
             ['docker', 'Docker'],
@@ -241,6 +434,317 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
       </div>
 
       <div className="assistant-body">
+        {wizPickerError && (
+          <div className="alert-banner alert-error" style={{ marginBottom: 8 }}>
+            {wizPickerError}
+          </div>
+        )}
+
+        {kind === 'wizard' && (
+          <>
+            <div className="form-field">
+              <label>Solution / Project (.sln, .slnx, .csproj, .vbproj)</label>
+              <div className="path-input-row">
+                <input value={slnPath} onChange={(e) => setSlnPath(e.target.value)} />
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() =>
+                    pickPath(
+                      'Select Solution or Project',
+                      'Solutions (*.sln;*.slnx)|*.sln;*.slnx|Projects (*.csproj;*.vbproj)|*.csproj;*.vbproj|All files (*.*)|*.*',
+                      slnPath,
+                      setSlnPath
+                    )
+                  }
+                >
+                  <FolderOpen size={13} /> Browse
+                </button>
+              </div>
+            </div>
+            <div className="form-field">
+              <label>Toolchain</label>
+              <select
+                value={wizardTool}
+                onChange={(e) => setWizardTool(e.target.value as 'dotnet' | 'msbuild' | 'devenv')}
+              >
+                <option value="dotnet">dotnet CLI (modern .NET / SDK-style)</option>
+                <option value="msbuild">MSBuild (step-level exe override)</option>
+                <option value="devenv">Visual Studio devenv.exe (legacy .NET Framework)</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Configuration</label>
+              <input
+                value={wizardConfig}
+                onChange={(e) => setWizardConfig(e.target.value)}
+                placeholder="Release or Release|Any CPU"
+              />
+            </div>
+            {wizardTool !== 'devenv' && (
+              <>
+                <div className="form-field">
+                  <label>Steps to Generate</label>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                    <label className="checkbox-inline">
+                      <input type="checkbox" checked={wizRestore} onChange={(e) => setWizRestore(e.target.checked)} />
+                      Restore
+                    </label>
+                    <label className="checkbox-inline">
+                      <input type="checkbox" checked={wizBuild} onChange={(e) => setWizBuild(e.target.checked)} />
+                      Build
+                    </label>
+                    <label className="checkbox-inline">
+                      <input type="checkbox" checked={wizTest} onChange={(e) => setWizTest(e.target.checked)} />
+                      Test
+                    </label>
+                    <label className="checkbox-inline">
+                      <input type="checkbox" checked={wizPublish} onChange={(e) => setWizPublish(e.target.checked)} />
+                      Publish
+                    </label>
+                  </div>
+                </div>
+                {wizPublish && (
+                  <div className="form-field">
+                    <label>Publish Output Folder</label>
+                    <input value={wizOutputDir} onChange={(e) => setWizOutputDir(e.target.value)} />
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {kind === 'dotnet' && (
+          <>
+            <div className="form-field">
+              <label>Command</label>
+              <select
+                value={dotnetCmd}
+                onChange={(e) =>
+                  setDotnetCmd(e.target.value as 'restore' | 'build' | 'test' | 'publish' | 'pack')
+                }
+              >
+                <option value="restore">dotnet restore</option>
+                <option value="build">dotnet build</option>
+                <option value="test">dotnet test</option>
+                <option value="publish">dotnet publish</option>
+                <option value="pack">dotnet pack</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Step Name</label>
+              <input value={stepName} onChange={(e) => setStepName(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Target (.sln, .slnx, .csproj)</label>
+              <div className="path-input-row">
+                <input value={dotnetTarget} onChange={(e) => setDotnetTarget(e.target.value)} />
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() =>
+                    pickPath(
+                      'Select Solution or Project',
+                      'Solutions & Projects (*.sln;*.slnx;*.csproj;*.vbproj)|*.sln;*.slnx;*.csproj;*.vbproj|All files (*.*)|*.*',
+                      dotnetTarget,
+                      setDotnetTarget
+                    )
+                  }
+                >
+                  <FolderOpen size={13} /> Browse
+                </button>
+              </div>
+            </div>
+            {dotnetCmd !== 'restore' && (
+              <div className="form-field">
+                <label>Configuration</label>
+                <input value={dotnetConfig} onChange={(e) => setDotnetConfig(e.target.value)} />
+              </div>
+            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+              {dotnetCmd !== 'restore' && (
+                <label className="checkbox-inline">
+                  <input
+                    type="checkbox"
+                    checked={dotnetNoRestore}
+                    onChange={(e) => setDotnetNoRestore(e.target.checked)}
+                  />
+                  --no-restore
+                </label>
+              )}
+              {(dotnetCmd === 'test' || dotnetCmd === 'publish' || dotnetCmd === 'pack') && (
+                <label className="checkbox-inline">
+                  <input
+                    type="checkbox"
+                    checked={dotnetNoBuild}
+                    onChange={(e) => setDotnetNoBuild(e.target.checked)}
+                  />
+                  --no-build
+                </label>
+              )}
+            </div>
+            {(dotnetCmd === 'publish' || dotnetCmd === 'pack') && (
+              <div className="form-field">
+                <label>Output Folder (-o)</label>
+                <input value={dotnetOutput} onChange={(e) => setDotnetOutput(e.target.value)} />
+              </div>
+            )}
+            <div className="form-field">
+              <label>Extra Arguments (optional)</label>
+              <input value={dotnetArgs} onChange={(e) => setDotnetArgs(e.target.value)} />
+            </div>
+          </>
+        )}
+
+        {kind === 'msbuild' && (
+          <>
+            <div className="form-field">
+              <label>Step Name</label>
+              <input value={stepName} onChange={(e) => setStepName(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Project / Solution / MSBuild Script</label>
+              <div className="path-input-row">
+                <input value={msbuildProject} onChange={(e) => setMsbuildProject(e.target.value)} />
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() =>
+                    pickPath(
+                      'Select Solution, Project, or MSBuild Script',
+                      'MSBuild files (*.sln;*.slnx;*.csproj;*.vbproj;*.msbuildproj;*.proj;*.targets)|*.sln;*.slnx;*.csproj;*.vbproj;*.msbuildproj;*.proj;*.targets|All files (*.*)|*.*',
+                      msbuildProject,
+                      setMsbuildProject
+                    )
+                  }
+                >
+                  <FolderOpen size={13} /> Browse
+                </button>
+              </div>
+            </div>
+            <div className="form-field">
+              <label>Targets (comma-separated, optional)</label>
+              <input value={msbuildTargets} onChange={(e) => setMsbuildTargets(e.target.value)} placeholder="Restore, Build" />
+            </div>
+            <div className="form-field">
+              <label>Configuration</label>
+              <input value={msbuildConfig} onChange={(e) => setMsbuildConfig(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Platform (optional)</label>
+              <input value={msbuildPlatform} onChange={(e) => setMsbuildPlatform(e.target.value)} placeholder="Any CPU" />
+            </div>
+            <div className="form-field">
+              <label>MSBuild.exe Override (optional, blank = default/PATH)</label>
+              <div className="path-input-row">
+                <input
+                  value={msbuildPath}
+                  onChange={(e) => setMsbuildPath(e.target.value)}
+                  placeholder="Default (Settings msbuildExe or PATH)"
+                />
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() =>
+                    pickPath(
+                      'Select MSBuild.exe',
+                      'Executables (*.exe)|*.exe|All files (*.*)|*.*',
+                      msbuildPath,
+                      setMsbuildPath
+                    )
+                  }
+                >
+                  <FolderOpen size={13} /> Browse
+                </button>
+              </div>
+            </div>
+            <div className="form-field">
+              <label>Extra Arguments (optional)</label>
+              <input value={msbuildArgs} onChange={(e) => setMsbuildArgs(e.target.value)} />
+            </div>
+          </>
+        )}
+
+        {kind === 'devenv' && (
+          <>
+            <div className="form-field">
+              <label>Step Name</label>
+              <input value={stepName} onChange={(e) => setStepName(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Solution / Project (.sln, .slnx, .csproj, .vbproj)</label>
+              <div className="path-input-row">
+                <input value={devenvSolution} onChange={(e) => setDevenvSolution(e.target.value)} />
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() =>
+                    pickPath(
+                      'Select Solution or Project',
+                      'Solutions & Projects (*.sln;*.slnx;*.csproj;*.vbproj)|*.sln;*.slnx;*.csproj;*.vbproj|All files (*.*)|*.*',
+                      devenvSolution,
+                      setDevenvSolution
+                    )
+                  }
+                >
+                  <FolderOpen size={13} /> Browse
+                </button>
+              </div>
+            </div>
+            <div className="form-field">
+              <label>Action</label>
+              <select
+                value={devenvAction}
+                onChange={(e) =>
+                  setDevenvAction(e.target.value as 'build' | 'rebuild' | 'clean' | 'deploy')
+                }
+              >
+                <option value="build">/Build</option>
+                <option value="rebuild">/Rebuild</option>
+                <option value="clean">/Clean</option>
+                <option value="deploy">/Deploy</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Configuration</label>
+              <input value={devenvConfig} onChange={(e) => setDevenvConfig(e.target.value)} placeholder="Release|Any CPU" />
+            </div>
+            <div className="form-field">
+              <label>Single Project (/Project, optional)</label>
+              <input value={devenvProject} onChange={(e) => setDevenvProject(e.target.value)} />
+            </div>
+            <div className="form-field">
+              <label>Log File (/Out, optional)</label>
+              <input value={devenvOut} onChange={(e) => setDevenvOut(e.target.value)} placeholder="artifacts/devenv.log" />
+            </div>
+            <div className="form-field">
+              <label>devenv.exe Override (optional, blank = Settings/PATH)</label>
+              <div className="path-input-row">
+                <input
+                  value={devenvPath}
+                  onChange={(e) => setDevenvPath(e.target.value)}
+                  placeholder="Default (Settings devenvExe or PATH)"
+                />
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() =>
+                    pickPath(
+                      'Select devenv.exe',
+                      'Executables (*.exe;*.com)|*.exe;*.com|All files (*.*)|*.*',
+                      devenvPath,
+                      setDevenvPath
+                    )
+                  }
+                >
+                  <FolderOpen size={13} /> Browse
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
         {kind === 'cake' && (
           <>
             <div className="form-field">

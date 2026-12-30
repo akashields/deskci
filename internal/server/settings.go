@@ -39,6 +39,8 @@ var editableSettingKeys = map[string]string{
 	"pipelineFile":  "pipeline_file",
 	"workspaceDir":  "workspace_dir",
 	"gitExe":        "git_exe",
+	"devenvExe":     "devenv_exe",
+	"msbuildExe":    "msbuild_exe",
 	"dockerExe":     "docker_exe",
 	"helmExe":       "helm_exe",
 	"kubectlExe":    "kubectl_exe",
@@ -64,6 +66,7 @@ func (s *Server) settingSource(key string) string {
 func (s *Server) buildSettingItems() []SettingItem {
 	const storageGroup = "Pipeline Storage & Workspace"
 	const gitGroup = "Source Control (Git Revision History)"
+	const vsToolsGroup = "Visual Studio & MSBuild Tools"
 	const toolsGroup = "Containers & Kubernetes Tools"
 	const runtimeGroup = "Server & Runtime"
 
@@ -74,6 +77,8 @@ func (s *Server) buildSettingItems() []SettingItem {
 		}
 		return v
 	}
+	devenvCfg := getToolSetting("devenv_exe", "DESKCI_DEVENV_EXE")
+	msbuildCfg := getToolSetting("msbuild_exe", "DESKCI_MSBUILD_EXE")
 	dockerCfg := getToolSetting("docker_exe", "DESKCI_DOCKER_EXE")
 	helmCfg := getToolSetting("helm_exe", "DESKCI_HELM_EXE")
 	kubectlCfg := getToolSetting("kubectl_exe", "DESKCI_KUBECTL_EXE")
@@ -157,6 +162,30 @@ func (s *Server) buildSettingItems() []SettingItem {
 			Type:        "string",
 			Value:       gitStatusVal,
 			Source:      "runtime",
+		},
+		{
+			Key:         "devenvExe",
+			Label:       "Visual Studio devenv.exe Path",
+			Description: "Path to devenv.exe (or devenv.com) used by devenv steps to build legacy .NET Framework solutions. When devenv.exe is selected and a sibling devenv.com exists, DeskCI invokes devenv.com so build logs stream live.",
+			Group:       vsToolsGroup,
+			Type:        "path",
+			Value:       devenvCfg,
+			Editable:    true,
+			Source:      s.settingSource("devenvExe"),
+			EnvVar:      "DESKCI_DEVENV_EXE",
+			Placeholder: `Auto-detect from PATH (or e.g. C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\devenv.exe)`,
+		},
+		{
+			Key:         "msbuildExe",
+			Label:       "Default MSBuild.exe Path",
+			Description: "Optional default MSBuild.exe used by msbuild steps when msbuildPath is not overridden on the step. Leave blank to use msbuild on PATH.",
+			Group:       vsToolsGroup,
+			Type:        "path",
+			Value:       msbuildCfg,
+			Editable:    true,
+			Source:      s.settingSource("msbuildExe"),
+			EnvVar:      "DESKCI_MSBUILD_EXE",
+			Placeholder: `Auto-detect from PATH (or e.g. C:\Program Files\Microsoft Visual Studio\2022\Enterprise\MSBuild\Current\Bin\MSBuild.exe)`,
 		},
 		{
 			Key:         "dockerExe",
@@ -322,6 +351,8 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for uiKey, dbKey := range map[string]string{
+		"devenvExe":  "devenv_exe",
+		"msbuildExe": "msbuild_exe",
 		"dockerExe":  "docker_exe",
 		"helmExe":    "helm_exe",
 		"kubectlExe": "kubectl_exe",

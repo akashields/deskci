@@ -1127,6 +1127,8 @@ func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[
 	vars["DeskCI.StageId"] = spec.StageID
 	// Inject configured external CLI paths (empty = auto-detect on agent PATH)
 	for settingKey, envVar := range map[string]string{
+		"devenv_exe":  "DESKCI_DEVENV_EXE",
+		"msbuild_exe": "DESKCI_MSBUILD_EXE",
 		"docker_exe":  "DESKCI_DOCKER_EXE",
 		"helm_exe":    "DESKCI_HELM_EXE",
 		"kubectl_exe": "DESKCI_KUBECTL_EXE",

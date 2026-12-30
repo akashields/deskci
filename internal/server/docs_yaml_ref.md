@@ -188,6 +188,38 @@ Compile the Cake build project **once** in Stage 1 (`dotnet build build/Build.cs
     command: dotnet cake               # Optional raw command override
 ```
 
+### MSBuild Step (`msbuild`) — With Step-Level `msbuildPath` Override
+Runs MSBuild against a `.sln`, `.slnx`, `.csproj`, `.vbproj`, or `.msbuildproj`/script. Because legacy and modern solutions often need different MSBuild versions, set `msbuildPath:` directly on a step to override the default **Settings → Default MSBuild.exe Path** (`DESKCI_MSBUILD_EXE`) or `msbuild` on `PATH`:
+```yaml
+- name: Build Legacy .NET Framework Suite
+  msbuild:
+    project: legacy/LegacySuite.sln
+    targets: [Restore, Build]          # Emitted as -t:Restore;Build
+    configuration: Release
+    platform: Any CPU
+    properties:
+      Version: "$(Build.BuildNumber)"
+    msbuildPath: 'C:\Program Files (x86)\Microsoft Visual Studio\2017\BuildTools\MSBuild\15.0\Bin\MSBuild.exe'
+    args: "-m"
+```
+
+### Visual Studio Step (`devenv`) — Legacy Solutions
+Runs Visual Studio `devenv.exe` / `devenv.com` for legacy `.NET Framework` solutions or projects that require the full VS IDE build engine. Configure the default path under **Settings → Visual Studio devenv.exe Path** (`DESKCI_DEVENV_EXE`), or override per step with `devenvPath:`.
+
+> **Live Log Tip:** When `devenv.exe` is configured and a sibling `devenv.com` exists in the same folder (standard in Visual Studio installs), DeskCI automatically invokes `devenv.com` so build output streams live into the log viewer instead of spawning a silent GUI process.
+
+```yaml
+- name: Build Legacy App with Visual Studio
+  devenv:
+    solution: legacy/LegacyApp.sln
+    action: rebuild                    # build (default) | rebuild | clean | deploy
+    configuration: "Release|Any CPU"
+    project: LegacyApp.Web             # Optional /Project <name>
+    out: artifacts/devenv.log          # Optional /Out <logFile>
+```
+
+> **Editor Tip:** Open the **Step Assistant** in the **Editor** tab to use the **`.sln Wizard`** (pick a `.sln`/`.slnx` file with the native **Browse** dialog and generate `restore` → `build` → `test` → `publish` steps in one click) or the **`dotnet`**, **`MSBuild`**, and **`devenv`** tabs.
+
 ### Docker Step (`docker`) — Optional Direct WSL Execution
 Build Linux container images using local Docker Desktop **or** directly inside WSL2 (`wslDistro:`) without manually starting a separate WSL agent. DeskCI automatically converts Windows paths (`C:\TFS\...` → `/mnt/c/TFS/...`) when `wslDistro` is set. Configure an explicit `docker.exe` path in **Settings → Containers & Kubernetes Tools** if not on `PATH`.
 ```yaml

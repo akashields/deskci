@@ -69,6 +69,8 @@ type StepSpec struct {
 	Bash       string       `yaml:"bash,omitempty" json:"bash,omitempty"`
 	Script     string       `yaml:"script,omitempty" json:"script,omitempty"`
 	Cake       *CakeStep     `yaml:"cake,omitempty" json:"cake,omitempty"`
+	MSBuild    *MSBuildStep  `yaml:"msbuild,omitempty" json:"msbuild,omitempty"`
+	Devenv     *DevenvStep   `yaml:"devenv,omitempty" json:"devenv,omitempty"`
 	Docker     *DockerStep   `yaml:"docker,omitempty" json:"docker,omitempty"`
 	Helm       *HelmStep     `yaml:"helm,omitempty" json:"helm,omitempty"`
 	Kubectl    *KubectlStep  `yaml:"kubectl,omitempty" json:"kubectl,omitempty"`
@@ -163,6 +165,29 @@ type CakeStep struct {
 	Command       string `yaml:"command,omitempty" json:"command,omitempty"`             // Optional raw command override
 }
 
+// MSBuildStep invokes MSBuild on a solution, project, or MSBuild script.
+// Supports a step-level msbuildPath override so different steps can target different MSBuild versions.
+type MSBuildStep struct {
+	Project       string            `yaml:"project,omitempty" json:"project,omitempty"`             // .sln, .slnx, .csproj, .vbproj, .msbuildproj, or script
+	Targets       StringList        `yaml:"targets,omitempty" json:"targets,omitempty"`             // e.g. [Restore, Build]
+	Configuration string            `yaml:"configuration,omitempty" json:"configuration,omitempty"` // e.g. Release | Debug
+	Platform      string            `yaml:"platform,omitempty" json:"platform,omitempty"`           // e.g. Any CPU | x64 | x86
+	Properties    map[string]string `yaml:"properties,omitempty" json:"properties,omitempty"`       // Emitted as -p:Key="Value"
+	MSBuildPath   string            `yaml:"msbuildPath,omitempty" json:"msbuildPath,omitempty"`     // Step-level MSBuild.exe override (blank = setting/PATH)
+	Args          string            `yaml:"args,omitempty" json:"args,omitempty"`
+}
+
+// DevenvStep invokes Visual Studio devenv.com / devenv.exe to build legacy .NET Framework solutions or projects.
+type DevenvStep struct {
+	Solution      string `yaml:"solution" json:"solution"`                               // .sln, .slnx, .csproj, .vbproj
+	Action        string `yaml:"action,omitempty" json:"action,omitempty"`               // build (default) | rebuild | clean | deploy
+	Configuration string `yaml:"configuration,omitempty" json:"configuration,omitempty"` // e.g. Release or "Release|Any CPU"
+	Project       string `yaml:"project,omitempty" json:"project,omitempty"`             // Optional /Project <name>
+	Out           string `yaml:"out,omitempty" json:"out,omitempty"`                     // Optional /Out <logFile>
+	DevenvPath    string `yaml:"devenvPath,omitempty" json:"devenvPath,omitempty"`       // Optional step-level devenv.exe / devenv.com override
+	Args          string `yaml:"args,omitempty" json:"args,omitempty"`
+}
+
 type ArtifactStep struct {
 	Name string `yaml:"name" json:"name"`
 	Path string `yaml:"path" json:"path"`
@@ -183,6 +208,10 @@ func (s StepSpec) Kind() string {
 		return "script"
 	case s.Cake != nil:
 		return "cake"
+	case s.MSBuild != nil:
+		return "msbuild"
+	case s.Devenv != nil:
+		return "devenv"
 	case s.Docker != nil:
 		return "docker"
 	case s.Helm != nil:

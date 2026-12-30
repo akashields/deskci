@@ -57,6 +57,41 @@
       "$0"
     ]
   },
+  "DeskCI dotnet Build Step": {
+    "prefix": "deskci-dotnet-build",
+    "description": "Insert a dotnet build/restore/test/publish step",
+    "body": [
+      "- name: ${1:dotnet build}",
+      "  pwsh: dotnet ${2|restore,build,test,publish,pack|} \"${3:src/MyApp/MyApp.csproj}\" -c ${4|Release,Debug|} ${5:--no-restore}",
+      "$0"
+    ]
+  },
+  "DeskCI MSBuild Step": {
+    "prefix": "deskci-msbuild",
+    "description": "Insert an MSBuild step with optional step-level msbuildPath override",
+    "body": [
+      "- name: ${1:MSBuild}",
+      "  msbuild:",
+      "    project: \"${2:legacy/LegacySuite.sln}\"",
+      "    targets: [${3:Restore, Build}]",
+      "    configuration: \"${4:Release}\"",
+      "    platform: \"${5:Any CPU}\"",
+      "    # msbuildPath: \"C:\\\\Program Files (x86)\\\\Microsoft Visual Studio\\\\2017\\\\BuildTools\\\\MSBuild\\\\15.0\\\\Bin\\\\MSBuild.exe\"",
+      "$0"
+    ]
+  },
+  "DeskCI Visual Studio devenv Step": {
+    "prefix": "deskci-devenv",
+    "description": "Insert a Visual Studio devenv.com/devenv.exe build step for legacy .NET Framework solutions",
+    "body": [
+      "- name: ${1:Build with Visual Studio}",
+      "  devenv:",
+      "    solution: \"${2:legacy/LegacyApp.sln}\"",
+      "    action: ${3|build,rebuild,clean,deploy|}",
+      "    configuration: \"${4:Release|Any CPU}\"",
+      "$0"
+    ]
+  },
   "DeskCI Cake.Sdk Project Target (v6)": {
     "prefix": "deskci-cake-sdk",
     "description": "Insert a Cake v6 Cake.Sdk .csproj target step (--no-build -- --target=... --exclusive)",
