@@ -230,6 +230,41 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
     }, 30);
   };
 
+  const handleSelectPreviewJob = (jobId: string) => {
+    setSelectedPreviewJob(jobId);
+    const match = yamlBlocks.find(
+      (b) =>
+        b.kind === 'job' &&
+        (String(b.data.job ?? '') === jobId || b.label === jobId)
+    );
+    if (!match) {
+      onSaved?.(`Job "${jobId}" is defined in another included YAML file or matrix template.`);
+      return;
+    }
+
+    if (mode === 'outline') {
+      requestAnimationFrame(() => {
+        const el = document.querySelector(`[data-block-id="${CSS.escape(match.id)}"]`);
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+      return;
+    }
+
+    if (mode === 'yaml') {
+      setCursorOffset(match.startOffset);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(match.startOffset, match.endOffset);
+          // Scroll textarea so the selected job is near the top third
+          const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 19;
+          el.scrollTop = Math.max(0, (match.startLine - 4) * lineHeight);
+        }
+      });
+    }
+  };
+
   const selectBlockRange = (b: YamlBlock) => {
     setCursorOffset(b.startOffset);
     const el = textareaRef.current;
@@ -487,6 +522,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                     return (
                       <div
                         key={b.id}
+                        data-block-id={b.id}
                         draggable
                         onDragStart={(e) => {
                           setDragBlockId(b.id);
@@ -520,7 +556,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                           setDragBlockId(null);
                           setDropState(null);
                         }}
-                        className={`outline-card kind-${b.kind} ${isDragging ? 'dragging' : ''} ${dropClass}`}
+                        className={`outline-card kind-${b.kind} ${isDragging ? 'dragging' : ''} ${dropClass} ${selectedPreviewJob && b.kind === 'job' && (String(b.data.job ?? '') === selectedPreviewJob || b.label === selectedPreviewJob) ? 'selected' : ''}`}
                       >
                         <div className="outline-codelens">
                           <span
@@ -722,7 +758,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                 stages={validation.stages}
                 jobs={validation.jobs}
                 selectedJobId={selectedPreviewJob}
-                onSelectJob={setSelectedPreviewJob}
+                onSelectJob={handleSelectPreviewJob}
               />
             ) : (
               <div className="empty-state">

@@ -512,6 +512,7 @@ body.is-resizing, body.is-resizing * {
   transition: opacity 0.12s, box-shadow 0.12s;
 }
 .outline-card.dragging { opacity: 0.4; }
+.outline-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .outline-card.drop-above { box-shadow: 0 -2px 0 0 var(--accent); }
 .outline-card.drop-below { box-shadow: 0 2px 0 0 var(--accent); }
 .drag-handle {
