@@ -103,14 +103,16 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
     api
       .readEditorFile(activePath, pipelineId)
       .then((res) => {
-        setContent(res.content);
-        setSavedContent(res.content);
+        // Normalize CRLF -> LF so YAML AST offsets match browser <textarea> selection offsets 1:1
+        const normalized = res.content.replace(/\r\n/g, '\n');
+        setContent(normalized);
+        setSavedContent(normalized);
         setMode((curr) => (pendingJumpJobRef.current && curr !== 'matrix' ? curr : res.hasMatrix ? 'matrix' : 'yaml'));
         const jumpId = pendingJumpJobRef.current;
         if (jumpId) {
           pendingJumpJobRef.current = null;
           setTimeout(() => {
-            const blocks = findYamlBlocks(res.content);
+            const blocks = findYamlBlocks(normalized);
             const match = blocks.find(
               (b) => b.kind === 'job' && (String(b.data.job ?? '') === jumpId || b.label === jumpId)
             );
@@ -270,7 +272,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
         if (f.path === activePath) continue;
         try {
           const res = await api.readEditorFile(f.path, pipelineId);
-          const blocks = findYamlBlocks(res.content);
+          const blocks = findYamlBlocks(res.content.replace(/\r\n/g, '\n'));
           const found = blocks.find(
             (b) => b.kind === 'job' && (String(b.data.job ?? '') === jobId || b.label === jobId)
           );
