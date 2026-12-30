@@ -5,6 +5,7 @@ import {
   FileCode,
   FilePlus,
   FolderCog,
+  ListTree,
   RotateCcw,
   Save,
   Sparkles,
@@ -15,7 +16,16 @@ import { api } from '../api';
 import type { DraftValidationResponse, EditorFileInfo, PipelineRecord } from '../types';
 import { DagGraph } from './DagGraph';
 import { MatrixEditor } from './MatrixEditor';
-import { SnippetAssistant } from './SnippetAssistant';
+import { SnippetAssistant, type AssistantContext } from './SnippetAssistant';
+import {
+  appendChildBlock,
+  blockAtOffset,
+  findYamlBlocks,
+  insertYamlSibling,
+  replaceYamlBlock,
+  type YamlBlock,
+  type YamlBlockKind,
+} from '../yamlBlocks';
 
 interface PipelineEditorProps {
   pipelineId?: string;
@@ -34,8 +44,10 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   const [activePath, setActivePath] = useState<string>('');
   const [savedContent, setSavedContent] = useState<string>('');
   const [content, setContent] = useState<string>('');
-  const [mode, setMode] = useState<'yaml' | 'matrix'>('yaml');
+  const [mode, setMode] = useState<'yaml' | 'outline' | 'matrix'>('yaml');
   const [showAssistant, setShowAssistant] = useState(false);
+  const [assistantCtx, setAssistantCtx] = useState<AssistantContext | null>(null);
+  const [cursorOffset, setCursorOffset] = useState(0);
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState<DraftValidationResponse | null>(null);
   const [selectedPreviewJob, setSelectedPreviewJob] = useState<string | null>(null);
@@ -134,6 +146,39 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   }, [requestSave]);
 
   const handleInsertSnippet = (snippet: string) => {
+    // Two-way Assistant actions triggered by Settings / Insert above / Insert below / + Step / + Job
+    if (assistantCtx) {
+      let next = content;
+      let targetCursor = cursorOffset;
+      if (assistantCtx.mode === 'edit') {
+        next = replaceYamlBlock(content, assistantCtx.block, snippet);
+        targetCursor = assistantCtx.block.startOffset;
+      } else if (assistantCtx.mode === 'insert-above') {
+        const res = insertYamlSibling(content, assistantCtx.block, 'above', snippet);
+        next = res.text;
+        targetCursor = res.cursorOffset;
+      } else if (assistantCtx.mode === 'insert-below') {
+        const res = insertYamlSibling(content, assistantCtx.block, 'below', snippet);
+        next = res.text;
+        targetCursor = res.cursorOffset;
+      } else if (assistantCtx.mode === 'append-child') {
+        const res = appendChildBlock(content, assistantCtx.block, snippet);
+        next = res.text;
+        targetCursor = res.cursorOffset;
+      }
+      setContent(next);
+      setAssistantCtx(null);
+      setCursorOffset(targetCursor);
+      setTimeout(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(targetCursor, targetCursor);
+        }
+      }, 30);
+      return;
+    }
+
     setMode('yaml');
     const el = textareaRef.current;
     if (!el) {
@@ -162,6 +207,33 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
     }, 30);
   };
 
+  const selectBlockRange = (b: YamlBlock) => {
+    setCursorOffset(b.startOffset);
+    const el = textareaRef.current;
+    if (el) {
+      el.focus();
+      el.setSelectionRange(b.startOffset, b.endOffset);
+    }
+  };
+
+  const openBlockAction = (
+    actionMode: AssistantContext['mode'],
+    block: YamlBlock,
+    targetKind: YamlBlockKind
+  ) => {
+    setShowAssistant(true);
+    setAssistantCtx({ mode: actionMode, block, targetKind });
+    if (actionMode === 'edit') {
+      selectBlockRange(block);
+    } else if (actionMode === 'insert-above') {
+      setCursorOffset(block.startOffset);
+      textareaRef.current?.setSelectionRange(block.startOffset, block.startOffset);
+    } else {
+      setCursorOffset(block.endOffset);
+      textareaRef.current?.setSelectionRange(block.endOffset, block.endOffset);
+    }
+  };
+
   const handleCreateFile = async (e: React.FormEvent) => {
     e.preventDefault();
     const p = newFilePath.trim();
@@ -177,7 +249,22 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   };
 
   const lineCount = useMemo(() => content.split('\n').length, [content]);
+  const yamlBlocks = useMemo(() => {
+    try {
+      return findYamlBlocks(content);
+    } catch {
+      return [];
+    }
+  }, [content]);
+  const activeBlock = useMemo(
+    () => blockAtOffset(yamlBlocks, cursorOffset),
+    [yamlBlocks, cursorOffset]
+  );
   const availableJobs = validation?.order || [];
+  const availableStages = useMemo(
+    () => (validation?.stages || []).map((s) => s.id),
+    [validation]
+  );
   const availableLocks = Object.keys(validation?.locks || {});
 
   return (
@@ -273,6 +360,13 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                 <Code2 size={13} /> YAML
               </button>
               <button
+                className={`mode-btn ${mode === 'outline' ? 'active' : ''}`}
+                onClick={() => setMode('outline')}
+                title="Azure DevOps-style visual outline with Settings, Insert above/below, and New Step/Job/Stage links"
+              >
+                <ListTree size={13} /> Outline
+              </button>
+              <button
                 className={`mode-btn ${mode === 'matrix' ? 'active' : ''}`}
                 onClick={() => setMode('matrix')}
                 disabled={!hasMatrix}
@@ -339,43 +433,181 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                 availableLocks={availableLocks}
                 onChange={setContent}
               />
-            ) : (
-              <div className="code-editor-wrap">
-                <div className="line-gutter" aria-hidden="true">
-                  {Array.from({ length: lineCount }, (_, i) => (
-                    <div key={i}>{i + 1}</div>
-                  ))}
-                </div>
-                <textarea
-                  ref={textareaRef}
-                  className="yaml-textarea"
-                  value={content}
-                  spellCheck={false}
-                  onChange={(e) => setContent(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Tab') {
-                      e.preventDefault();
-                      const el = e.currentTarget;
-                      const start = el.selectionStart;
-                      const end = el.selectionEnd;
-                      const next = content.slice(0, start) + '  ' + content.slice(end);
-                      setContent(next);
-                      requestAnimationFrame(() => {
-                        el.selectionStart = el.selectionEnd = start + 2;
-                      });
-                    }
-                  }}
-                />
+            ) : mode === 'outline' ? (
+              <div className="outline-pane">
+                {yamlBlocks.length === 0 ? (
+                  <div className="empty-state">
+                    No stages, jobs, or steps found in this file. Switch to YAML or use the Assistant to add one.
+                  </div>
+                ) : (
+                  yamlBlocks.map((b) => (
+                    <div key={b.id} className={`outline-card kind-${b.kind}`}>
+                      <div className="outline-codelens">
+                        <button
+                          type="button"
+                          className="lens-btn primary"
+                          onClick={() => openBlockAction('edit', b, b.kind)}
+                        >
+                          Settings
+                        </button>
+                        <button
+                          type="button"
+                          className="lens-btn"
+                          onClick={() => openBlockAction('insert-above', b, b.kind)}
+                        >
+                          Insert {b.kind} above
+                        </button>
+                        <button
+                          type="button"
+                          className="lens-btn"
+                          onClick={() => openBlockAction('insert-below', b, b.kind)}
+                        >
+                          Insert {b.kind} below
+                        </button>
+                        {b.kind === 'job' && (
+                          <button
+                            type="button"
+                            className="lens-btn accent"
+                            onClick={() => openBlockAction('append-child', b, 'step')}
+                          >
+                            + New step
+                          </button>
+                        )}
+                        {b.kind === 'stage' && (
+                          <button
+                            type="button"
+                            className="lens-btn accent"
+                            onClick={() => openBlockAction('append-child', b, 'job')}
+                          >
+                            + New job
+                          </button>
+                        )}
+                      </div>
+                      <div className="outline-row">
+                        <span className={`outline-badge kind-${b.kind}`}>{b.kind}</span>
+                        <strong className="outline-title">{b.label}</strong>
+                        {b.detail && b.detail !== b.kind && (
+                          <span className="step-kind">{b.detail}</span>
+                        )}
+                        <span className="outline-lines">
+                          L{b.startLine}–{b.endLine}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
               </div>
+            ) : (
+              <>
+                <div className="editor-codelens-bar">
+                  {activeBlock ? (
+                    <>
+                      <span className={`outline-badge kind-${activeBlock.kind}`}>
+                        {activeBlock.kind}
+                      </span>
+                      <span className="codelens-label" title={activeBlock.label}>
+                        {activeBlock.label} (L{activeBlock.startLine}–{activeBlock.endLine})
+                      </span>
+                      <button
+                        type="button"
+                        className="lens-btn primary"
+                        onClick={() => openBlockAction('edit', activeBlock, activeBlock.kind)}
+                      >
+                        Settings
+                      </button>
+                      <button
+                        type="button"
+                        className="lens-btn"
+                        onClick={() =>
+                          openBlockAction('insert-above', activeBlock, activeBlock.kind)
+                        }
+                      >
+                        Insert above
+                      </button>
+                      <button
+                        type="button"
+                        className="lens-btn"
+                        onClick={() =>
+                          openBlockAction('insert-below', activeBlock, activeBlock.kind)
+                        }
+                      >
+                        Insert below
+                      </button>
+                      {activeBlock.kind === 'job' && (
+                        <button
+                          type="button"
+                          className="lens-btn accent"
+                          onClick={() => openBlockAction('append-child', activeBlock, 'step')}
+                        >
+                          + Step
+                        </button>
+                      )}
+                      {activeBlock.kind === 'stage' && (
+                        <button
+                          type="button"
+                          className="lens-btn accent"
+                          onClick={() => openBlockAction('append-child', activeBlock, 'job')}
+                        >
+                          + Job
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <span className="muted small">
+                      Move cursor inside any stage, job, or step for inline Settings / Insert links.
+                    </span>
+                  )}
+                </div>
+                <div className="code-editor-wrap">
+                  <div className="line-gutter" aria-hidden="true">
+                    {Array.from({ length: lineCount }, (_, i) => (
+                      <div key={i}>{i + 1}</div>
+                    ))}
+                  </div>
+                  <textarea
+                    ref={textareaRef}
+                    className="yaml-textarea"
+                    value={content}
+                    spellCheck={false}
+                    onChange={(e) => {
+                      setContent(e.target.value);
+                      setCursorOffset(e.target.selectionStart);
+                    }}
+                    onClick={(e) => setCursorOffset(e.currentTarget.selectionStart)}
+                    onKeyUp={(e) => setCursorOffset(e.currentTarget.selectionStart)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Tab') {
+                        e.preventDefault();
+                        const el = e.currentTarget;
+                        const start = el.selectionStart;
+                        const end = el.selectionEnd;
+                        const next = content.slice(0, start) + '  ' + content.slice(end);
+                        setContent(next);
+                        requestAnimationFrame(() => {
+                          el.selectionStart = el.selectionEnd = start + 2;
+                          setCursorOffset(start + 2);
+                        });
+                      }
+                    }}
+                  />
+                </div>
+              </>
             )}
           </div>
 
           {showAssistant && (
             <SnippetAssistant
+              yamlText={content}
               availableJobs={availableJobs}
+              availableStages={availableStages}
               availableLocks={availableLocks}
+              context={assistantCtx}
+              onClearContext={() => setAssistantCtx(null)}
               onInsert={handleInsertSnippet}
-              onClose={() => setShowAssistant(false)}
+              onClose={() => {
+                setShowAssistant(false);
+                setAssistantCtx(null);
+              }}
             />
           )}
 
