@@ -8,6 +8,7 @@ import {
   Copy,
   Check,
   Lock,
+  RotateCcw,
   Tag,
 } from 'lucide-react';
 import type { JobRunRecord, LogEntry } from '../types';
@@ -18,10 +19,11 @@ import { StatusIcon } from './DagGraph';
 interface LogViewerProps {
   job: JobRunRecord;
   logs: LogEntry[];
+  onRetryJob?: (jobId: string, fromStep?: number) => void;
   onClose: () => void;
 }
 
-export const LogViewer: React.FC<LogViewerProps> = ({ job, logs, onClose }) => {
+export const LogViewer: React.FC<LogViewerProps> = ({ job, logs, onRetryJob, onClose }) => {
   const [query, setQuery] = useState('');
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({});
@@ -139,6 +141,15 @@ export const LogViewer: React.FC<LogViewerProps> = ({ job, logs, onClose }) => {
         <button className="btn-ghost small" onClick={copyLogs}>
           {copied ? <Check size={13} /> : <Copy size={13} />} {copied ? 'Copied' : 'Copy'}
         </button>
+        {onRetryJob && (job.status === 'failed' || job.status === 'cancelled') && (
+          <button
+            className="btn-warn small"
+            onClick={() => onRetryJob(job.jobId, 0)}
+            title="Retry this job and unblock its downstream dependents within the same build number"
+          >
+            <RotateCcw size={12} /> Retry Job
+          </button>
+        )}
       </div>
 
       {/* Step sections */}
@@ -160,7 +171,32 @@ export const LogViewer: React.FC<LogViewerProps> = ({ job, logs, onClose }) => {
                   <span className="step-name">{st.name}</span>
                   <span className="step-kind">{st.kind}</span>
                 </span>
-                <span className="step-dur">{formatDuration(st.startedAt, st.finishedAt)}</span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {onRetryJob &&
+                    st.stepIndex > 0 &&
+                    (st.status === 'failed' || st.status === 'cancelled') &&
+                    (job.status === 'failed' || job.status === 'cancelled') && (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        className="lens-btn accent"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRetryJob(job.jobId, st.stepIndex);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.stopPropagation();
+                            onRetryJob(job.jobId, st.stepIndex);
+                          }
+                        }}
+                        title={`Skip earlier succeeded steps and resume directly at step ${st.stepIndex + 1}`}
+                      >
+                        Retry from step {st.stepIndex + 1}
+                      </span>
+                    )}
+                  <span className="step-dur">{formatDuration(st.startedAt, st.finishedAt)}</span>
+                </span>
               </button>
               {!isCollapsed && (
                 <div className="step-logs">

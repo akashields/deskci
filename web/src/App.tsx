@@ -275,6 +275,21 @@ export default function App() {
     }
   };
 
+  const handleRetryJob = async (jobId: string, fromStep = 0) => {
+    if (!runDetail) return;
+    try {
+      const updated = await api.retryJob(runDetail.run.id, jobId, fromStep);
+      setRunDetail((prev) => (prev ? { ...prev, run: updated } : prev));
+      notify(
+        fromStep > 0
+          ? `Resuming ${jobId} from step ${fromStep + 1} (${updated.buildNumber})`
+          : `Retrying ${jobId} & downstream (${updated.buildNumber})`
+      );
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const handleCancelRun = async () => {
     if (!runDetail) return;
     try {
@@ -707,6 +722,7 @@ export default function App() {
                         <LogViewer
                           job={selectedJob}
                           logs={activeLogs}
+                          onRetryJob={handleRetryJob}
                           onClose={() => setSelectedJobId(null)}
                         />
                       </div>

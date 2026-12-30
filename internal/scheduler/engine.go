@@ -56,6 +56,7 @@ type activeRun struct {
 	jobs        map[string]*store.JobRunRecord
 	included    map[string]bool // jobs included by --target / --from
 	cacheKeys   map[string]string
+	startSteps  map[string]int // jobID -> StartStepIndex for step-level resume
 	noCache     bool
 	cancelReq   bool
 	failFastHit bool
@@ -578,7 +579,105 @@ func (e *Engine) RetryFailed(runID string) (*store.RunRecord, error) {
 	return &runCopy, nil
 }
 
-// CancelRun cancels all pending/queued jobs and sends cancel requests to running agents.
+// RetryJob retries a single failed/cancelled job (and resets its downstream dependents)
+// inside the existing run — keeping the same buildId/buildNumber — even while other
+// independent branches of the run are still executing. When fromStep > 0, earlier
+// succeeded steps are preserved and the agent resumes directly at fromStep.
+func (e *Engine) RetryJob(runID, jobID string, fromStep int) (*store.RunRecord, error) {
+	e.mu.Lock()
+	ar, err := e.ensureActiveRunLocked(runID)
+	if err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+	target, ok := ar.jobs[jobID]
+	if !ok {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("job %q not found in run %s", jobID, runID)
+	}
+	if target.Status == "running" || target.Status == "leased" {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("job %q is still running", jobID)
+	}
+	if fromStep < 0 || fromStep >= len(target.Steps) {
+		fromStep = 0
+	}
+
+	desc, err := ar.pipeline.Descendants([]string{jobID})
+	if err != nil {
+		e.mu.Unlock()
+		return nil, err
+	}
+
+	ar.cancelReq = false
+	ar.failFastHit = false
+	ar.record.Status = "running"
+	ar.record.FinishedAt = nil
+	_ = e.store.ClearRunFinished(runID)
+	_ = e.store.UpdateRunStatus(runID, "running", nil, nil)
+	if ar.startSteps == nil {
+		ar.startSteps = make(map[string]int)
+	}
+
+	var resetJobs []store.JobRunRecord
+	for jid := range desc {
+		jr := ar.jobs[jid]
+		if !ar.included[jid] {
+			continue
+		}
+		if jid != jobID && (jr.Status == "succeeded" || jr.Status == "running" || jr.Status == "leased") {
+			continue
+		}
+		jr.Status = "pending"
+		jr.Attempt++
+		jr.AgentID = ""
+		jr.AgentName = ""
+		jr.SlotIndex = 0
+		jr.ExitCode = 0
+		jr.ErrorMsg = ""
+		jr.Issues = []store.Issue{}
+		jr.QueuedAt = nil
+		jr.StartedAt = nil
+		jr.FinishedAt = nil
+		if jid == jobID && fromStep > 0 {
+			ar.startSteps[jid] = fromStep
+			for i := range jr.Steps {
+				if i < fromStep {
+					continue
+				}
+				jr.Steps[i].Status = "pending"
+				jr.Steps[i].ExitCode = 0
+				jr.Steps[i].StartedAt = nil
+				jr.Steps[i].FinishedAt = nil
+				_ = e.store.UpdateStepRun(&jr.Steps[i])
+			}
+		} else {
+			delete(ar.startSteps, jid)
+			_ = e.store.ClearJobLog(runID, jid)
+			for i := range jr.Steps {
+				jr.Steps[i].Status = "pending"
+				jr.Steps[i].ExitCode = 0
+				jr.Steps[i].StartedAt = nil
+				jr.Steps[i].FinishedAt = nil
+				_ = e.store.UpdateStepRun(&jr.Steps[i])
+			}
+		}
+		_ = e.store.UpdateJobRun(jr)
+		resetJobs = append(resetJobs, *jr)
+	}
+
+	e.evaluateRunLocked(ar)
+	e.dispatchLocked()
+	runCopy := *ar.record
+	runCopy.JobCounts = computeCounts(ar.jobs)
+	e.mu.Unlock()
+
+	for _, jr := range resetJobs {
+		e.broadcast(protocol.UIEvent{Type: "job_updated", RunID: runID, JobID: jr.JobID, Data: jr})
+	}
+	e.broadcast(protocol.UIEvent{Type: "run_updated", RunID: runID, Data: runCopy})
+	return &runCopy, nil
+}
 // If any agent fails to acknowledge completion within 5 seconds, those jobs are force-marked
 // cancelled so the UI never stays stuck in "running".
 func (e *Engine) CancelRun(runID string) error {
@@ -1162,6 +1261,7 @@ func (e *Engine) dispatchLocked() {
 				Variables:        jobVars,
 				ToolPaths:        combinedTools,
 				TimeoutMinutes:   spec.TimeoutMinutes,
+				StartStepIndex:   ar.startSteps[jid],
 				Steps:            spec.Steps,
 			}
 

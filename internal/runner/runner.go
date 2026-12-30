@@ -137,6 +137,16 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 	var lastErr string
 
 	for i, step := range job.Steps {
+		if i < job.StartStepIndex {
+			// Preserve PATH registration for skipped tool: steps on resumed jobs
+			if step.Tool != nil {
+				p := expandVars(step.Tool.Path, vars)
+				if dir := resolveToolDir(p, wsDir); dir != "" {
+					prependPaths = append(prependPaths, dir)
+				}
+			}
+			continue
+		}
 		if ctx.Err() != nil {
 			cb.OnStepUpdate(protocol.StepUpdatePayload{
 				RunID: job.RunID, JobID: job.JobID, StepIndex: i, Status: "cancelled", Timestamp: time.Now().UTC(),

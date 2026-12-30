@@ -69,6 +69,7 @@ type JobAssignment struct {
 	Variables        map[string]string   `json:"variables"`
 	ToolPaths        []string            `json:"toolPaths,omitempty"`
 	TimeoutMinutes   int                 `json:"timeoutMinutes"`
+	StartStepIndex   int                 `json:"startStepIndex,omitempty"`
 	Steps            []pipeline.StepSpec `json:"steps"`
 }
 

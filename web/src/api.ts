@@ -116,6 +116,12 @@ export const api = {
     jsonFetch<{ deleted: boolean }>(`/api/runs/${id}`, { method: 'DELETE' }),
   retryRun: (id: string) =>
     jsonFetch<RunRecord>(`/api/runs/${id}/retry`, { method: 'POST' }),
+  retryJob: (runId: string, jobId: string, fromStep = 0) =>
+    jsonFetch<RunRecord>(`/api/runs/${runId}/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fromStep }),
+    }),
   getJobLogs: (runId: string, jobId: string) =>
     jsonFetch<LogEntry[]>(`/api/runs/${runId}/jobs/${encodeURIComponent(jobId)}/logs`),
   listArtifacts: (runId: string) =>

@@ -86,6 +86,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/runs/{id}", s.handleDeleteRun)
 	s.mux.HandleFunc("POST /api/runs/{id}/cancel", s.handleCancelRun)
 	s.mux.HandleFunc("POST /api/runs/{id}/retry", s.handleRetryRun)
+	s.mux.HandleFunc("POST /api/runs/{id}/jobs/{jobId}/retry", s.handleRetryJob)
 	s.mux.HandleFunc("GET /api/runs/{id}/jobs/{jobId}/logs", s.handleGetJobLogs)
 
 	s.mux.HandleFunc("GET /api/runs/{id}/artifacts", s.handleListArtifacts)
@@ -278,6 +279,21 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleRetryRun(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	run, err := s.engine.RetryFailed(id)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, run)
+}
+
+func (s *Server) handleRetryJob(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("id")
+	jobID := r.PathValue("jobId")
+	var body struct {
+		FromStep int `json:"fromStep"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	run, err := s.engine.RetryJob(runID, jobID, body.FromStep)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
