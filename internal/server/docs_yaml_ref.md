@@ -218,7 +218,11 @@ Runs Visual Studio `devenv.exe` / `devenv.com` for legacy `.NET Framework` solut
     out: artifacts/devenv.log          # Optional /Out <logFile>
 ```
 
-> **Editor Tip:** Open the **Step Assistant** in the **Editor** tab to use the **`.sln Wizard`** (pick a `.sln`/`.slnx` file with the native **Browse** dialog and generate `restore` → `build` → `test` → `publish` steps in one click) or the **`dotnet`**, **`MSBuild`**, and **`devenv`** tabs.
+> **Editor Tip — Two-Way YAML Assistant & Outline View:**
+> - Switch the **Editor** toolbar to **`Outline`** to view every Stage → Job → Step as an indented visual tree with Azure DevOps-style inline links (**`Settings`**, **`Insert above`**, **`Insert below`**, **`+ New step`**, **`+ New job`**).
+> - In **`YAML`** mode, the slim **action bar** above the editor tracks whichever Stage, Job, or Step your cursor is inside and offers those same links. Clicking **`Settings`** highlights the entire block and opens it pre-filled in the **YAML Assistant** (editing a Job or Stage header preserves its nested `steps:`/`jobs:` verbatim).
+> - Use the **`.sln Wizard`** tab in the Assistant to pick a `.sln`/`.slnx` file with the native **Browse** dialog and generate chained `restore` → `build` → `test` → `publish` steps for `dotnet`, `MSBuild`, or `devenv`.
+> - The **`Job`** and **`Stage`** tabs expose every supported parameter (`dependsOn`, `locks`, `demands`, `inputs`, `workingDirectory`, `condition`, `timeoutMinutes`, `continueOnError`, `variables`), and step tabs include a collapsible **Common Step Parameters** section.
 
 ### Docker Step (`docker`) — Optional Direct WSL Execution
 Build Linux container images using local Docker Desktop **or** directly inside WSL2 (`wslDistro:`) without manually starting a separate WSL agent. DeskCI automatically converts Windows paths (`C:\TFS\...` → `/mnt/c/TFS/...`) when `wslDistro` is set. Configure an explicit `docker.exe` path in **Settings → Containers & Kubernetes Tools** if not on `PATH`.
@@ -527,7 +531,9 @@ deskci validate -f deskci.yml
 deskci schema -o deskci.schema.json
 ```
 
-Global settings (such as **Central Pipelines Storage Root** under `~/.deskci/pipelines`) can also be viewed, edited, and reset to startup defaults on the Web UI **Settings** tab (`GET/PUT /api/config`).
+Global settings (such as **Central Pipelines Storage Root** under `~/.deskci/pipelines`, **Visual Studio `devenv.exe` Path** / `DESKCI_DEVENV_EXE`, **Default `MSBuild.exe` Path** / `DESKCI_MSBUILD_EXE`, and `docker`/`helm`/`kubectl` paths) can be viewed, edited (with native **Browse** pickers), and reset to startup defaults on the Web UI **Settings** tab (`GET/PUT /api/config`).
+
+Completed, failed, or cancelled build runs can be removed from the UI via the **Delete** button in the run header (or `DELETE /api/runs/{id}`), which deletes the SQLite records along with `<dataDir>/logs/<runId>` and `<dataDir>/artifacts/<runId>`. Active `running` builds must be cancelled first.
 
 ---
 
