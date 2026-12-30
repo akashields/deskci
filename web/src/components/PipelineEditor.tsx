@@ -80,6 +80,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   const [commitMsg, setCommitMsg] = useState('');
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingJumpJobRef = useRef<string | null>(null);
   const isDirty = content !== savedContent;
   const hasMatrix = content.includes('matrix:');
 
@@ -104,7 +105,33 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
       .then((res) => {
         setContent(res.content);
         setSavedContent(res.content);
-        setMode(res.hasMatrix ? 'matrix' : 'yaml');
+        setMode((curr) => (pendingJumpJobRef.current && curr !== 'matrix' ? curr : res.hasMatrix ? 'matrix' : 'yaml'));
+        const jumpId = pendingJumpJobRef.current;
+        if (jumpId) {
+          pendingJumpJobRef.current = null;
+          setTimeout(() => {
+            const blocks = findYamlBlocks(res.content);
+            const match = blocks.find(
+              (b) => b.kind === 'job' && (String(b.data.job ?? '') === jumpId || b.label === jumpId)
+            );
+            if (!match) return;
+            setCursorOffset(match.startOffset);
+            requestAnimationFrame(() => {
+              const card = document.querySelector(`[data-block-id="${CSS.escape(match.id)}"]`);
+              if (card) {
+                card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return;
+              }
+              const el = textareaRef.current;
+              if (el) {
+                el.focus();
+                el.setSelectionRange(match.startOffset, match.endOffset);
+                const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 19;
+                el.scrollTop = Math.max(0, (match.startLine - 4) * lineHeight);
+              }
+            });
+          }, 40);
+        }
       })
       .catch(console.error);
   }, [activePath, pipelineId]);
@@ -230,7 +257,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
     }, 30);
   };
 
-  const handleSelectPreviewJob = (jobId: string) => {
+  const handleSelectPreviewJob = async (jobId: string) => {
     setSelectedPreviewJob(jobId);
     const match = yamlBlocks.find(
       (b) =>
@@ -238,7 +265,29 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
         (String(b.data.job ?? '') === jobId || b.label === jobId)
     );
     if (!match) {
-      onSaved?.(`Job "${jobId}" is defined in another included YAML file or matrix template.`);
+      // Search other pipeline YAML files and auto-switch to the one defining this job!
+      for (const f of files) {
+        if (f.path === activePath) continue;
+        try {
+          const res = await api.readEditorFile(f.path, pipelineId);
+          const blocks = findYamlBlocks(res.content);
+          const found = blocks.find(
+            (b) => b.kind === 'job' && (String(b.data.job ?? '') === jobId || b.label === jobId)
+          );
+          if (found) {
+            if (isDirty) {
+              onSaved?.(`Job "${jobId}" is in ${f.path} (save or revert current edits before switching).`);
+              return;
+            }
+            pendingJumpJobRef.current = jobId;
+            setActivePath(f.path);
+            return;
+          }
+        } catch {
+          // ignore unreadable file
+        }
+      }
+      onSaved?.(`Job "${jobId}" comes from a matrix template (no direct job block found).`);
       return;
     }
 
