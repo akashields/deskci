@@ -44,7 +44,25 @@ func NewManager(rootDir string, getConfiguredExe func() string) *Manager {
 }
 
 func (m *Manager) RootDir() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	return m.rootDir
+}
+
+// SetRootDir switches the active Git repository root (e.g. when the user
+// moves Central Pipelines Storage Root outside ~/.deskci). Only one repo root
+// is active at a time.
+func (m *Manager) SetRootDir(dir string) {
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	abs, err := filepath.Abs(strings.TrimSpace(dir))
+	if err != nil {
+		return
+	}
+	m.mu.Lock()
+	m.rootDir = abs
+	m.mu.Unlock()
 }
 
 // ResolveGit locates a working git executable using the configured path first,
@@ -449,13 +467,19 @@ func extractPipelineSlugs(files []string) []string {
 	var slugs []string
 	for _, f := range files {
 		norm := filepath.ToSlash(f)
+		var slug string
 		if strings.HasPrefix(norm, "pipelines/") {
 			rest := strings.TrimPrefix(norm, "pipelines/")
 			parts := strings.SplitN(rest, "/", 2)
-			if len(parts) >= 1 && parts[0] != "" && !seen[parts[0]] {
-				seen[parts[0]] = true
-				slugs = append(slugs, parts[0])
-			}
+			slug = parts[0]
+		} else if !strings.HasPrefix(norm, ".") && strings.Contains(norm, "/") {
+			// Custom pipelinesRoot repo layout: <slug>/deskci.yml
+			parts := strings.SplitN(norm, "/", 2)
+			slug = parts[0]
+		}
+		if slug != "" && !seen[slug] {
+			seen[slug] = true
+			slugs = append(slugs, slug)
 		}
 	}
 	if slugs == nil {

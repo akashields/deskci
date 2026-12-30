@@ -319,6 +319,8 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = s.store.SetSetting("pipelines_root", pRoot)
+		s.git.SetRootDir(computeGitRoot(s.store.DataDir(), pRoot))
+		s.git.EnsureBaseline()
 	}
 
 	if pDir != "" {
@@ -386,6 +388,10 @@ func (s *Server) handleResetConfig(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.DeleteSetting(dbKey); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if key == "pipelinesRoot" {
+		s.git.SetRootDir(computeGitRoot(s.store.DataDir(), s.engine.PipelinesStorageRoot()))
+		s.git.EnsureBaseline()
 	}
 	s.handleGetConfig(w, r)
 }

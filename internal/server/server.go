@@ -31,8 +31,29 @@ type Server struct {
 	mux    *http.ServeMux
 }
 
+// computeGitRoot picks the single active Git repository root:
+// - When pipelinesRoot is inside dataDir (default ~/.deskci/pipelines), use dataDir (~/.deskci).
+// - When pipelinesRoot is a custom folder outside dataDir, use pipelinesRoot directly
+//   so the default ~/.deskci/.git folder is not used at all.
+func computeGitRoot(dataDir, pipelinesRoot string) string {
+	if strings.TrimSpace(pipelinesRoot) == "" {
+		return dataDir
+	}
+	dAbs, err1 := filepath.Abs(dataDir)
+	pAbs, err2 := filepath.Abs(pipelinesRoot)
+	if err1 != nil || err2 != nil {
+		return dataDir
+	}
+	rel, err := filepath.Rel(dAbs, pAbs)
+	if err == nil && !strings.HasPrefix(rel, "..") {
+		return dAbs
+	}
+	return pAbs
+}
+
 func New(st *store.Store, eng *scheduler.Engine) *Server {
-	gitMgr := gitrepo.NewManager(st.DataDir(), func() string {
+	gitRoot := computeGitRoot(st.DataDir(), eng.PipelinesStorageRoot())
+	gitMgr := gitrepo.NewManager(gitRoot, func() string {
 		if v, _ := st.GetSetting("git_exe"); v != "" {
 			return v
 		}
