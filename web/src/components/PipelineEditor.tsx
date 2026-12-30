@@ -19,6 +19,7 @@ import { DagGraph } from './DagGraph';
 import { MatrixEditor } from './MatrixEditor';
 import { SnippetAssistant, type AssistantContext } from './SnippetAssistant';
 import { SplitResizer, usePersistedWidth } from './SplitResizer';
+import { YamlCodeEditor, type YamlCodeEditorHandle } from './YamlCodeEditor';
 import {
   appendChildBlock,
   blockAtOffset,
@@ -79,7 +80,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   const [showCommitModal, setShowCommitModal] = useState(false);
   const [commitMsg, setCommitMsg] = useState('');
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<YamlCodeEditorHandle>(null);
   const pendingJumpJobRef = useRef<string | null>(null);
   const isDirty = content !== savedContent;
   const hasMatrix = content.includes('matrix:');
@@ -124,13 +125,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                 card.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 return;
               }
-              const el = textareaRef.current;
-              if (el) {
-                el.focus();
-                el.setSelectionRange(match.startOffset, match.endOffset);
-                const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 19;
-                el.scrollTop = Math.max(0, (match.startLine - 4) * lineHeight);
-              }
+              editorRef.current?.selectAndScroll(match.startOffset, match.endOffset);
             });
           }, 40);
         }
@@ -222,23 +217,15 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
       setAssistantCtx(null);
       setCursorOffset(targetCursor);
       setTimeout(() => {
-        const el = textareaRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(targetCursor, targetCursor);
-        }
+        editorRef.current?.selectAndScroll(targetCursor, targetCursor);
       }, 30);
       return;
     }
 
     setMode('yaml');
-    const el = textareaRef.current;
-    if (!el) {
-      setContent((prev) => prev.trimEnd() + '\n\n' + snippet + '\n');
-      return;
-    }
-    const start = el.selectionStart ?? content.length;
-    const end = el.selectionEnd ?? content.length;
+    const sel = editorRef.current?.getSelection();
+    const start = sel?.from ?? content.length;
+    const end = sel?.to ?? content.length;
     // Detect current line indentation so inserted block aligns naturally
     const lineStart = content.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
     const currentLine = content.slice(lineStart, start);
@@ -255,7 +242,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
     const next = prefix + (needsNewline ? '\n' + indent : '') + indented + '\n' + suffix;
     setContent(next);
     setTimeout(() => {
-      el.focus();
+      editorRef.current?.focus();
     }, 30);
   };
 
@@ -304,25 +291,14 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
     if (mode === 'yaml') {
       setCursorOffset(match.startOffset);
       requestAnimationFrame(() => {
-        const el = textareaRef.current;
-        if (el) {
-          el.focus();
-          el.setSelectionRange(match.startOffset, match.endOffset);
-          // Scroll textarea so the selected job is near the top third
-          const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 19;
-          el.scrollTop = Math.max(0, (match.startLine - 4) * lineHeight);
-        }
+        editorRef.current?.selectAndScroll(match.startOffset, match.endOffset);
       });
     }
   };
 
   const selectBlockRange = (b: YamlBlock) => {
     setCursorOffset(b.startOffset);
-    const el = textareaRef.current;
-    if (el) {
-      el.focus();
-      el.setSelectionRange(b.startOffset, b.endOffset);
-    }
+    editorRef.current?.selectAndScroll(b.startOffset, b.endOffset);
   };
 
   const openBlockAction = (
@@ -336,10 +312,10 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
       selectBlockRange(block);
     } else if (actionMode === 'insert-above') {
       setCursorOffset(block.startOffset);
-      textareaRef.current?.setSelectionRange(block.startOffset, block.startOffset);
+      editorRef.current?.selectAndScroll(block.startOffset, block.startOffset);
     } else {
       setCursorOffset(block.endOffset);
-      textareaRef.current?.setSelectionRange(block.endOffset, block.endOffset);
+      editorRef.current?.selectAndScroll(block.endOffset, block.endOffset);
     }
   };
 
@@ -357,7 +333,6 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
     onSaved?.(`Created ${p}`);
   };
 
-  const lineCount = useMemo(() => content.split('\n').length, [content]);
   const yamlBlocks = useMemo(() => {
     try {
       return findYamlBlocks(content);
@@ -732,39 +707,12 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                     </span>
                   )}
                 </div>
-                <div className="code-editor-wrap">
-                  <div className="line-gutter" aria-hidden="true">
-                    {Array.from({ length: lineCount }, (_, i) => (
-                      <div key={i}>{i + 1}</div>
-                    ))}
-                  </div>
-                  <textarea
-                    ref={textareaRef}
-                    className="yaml-textarea"
-                    value={content}
-                    spellCheck={false}
-                    onChange={(e) => {
-                      setContent(e.target.value);
-                      setCursorOffset(e.target.selectionStart);
-                    }}
-                    onClick={(e) => setCursorOffset(e.currentTarget.selectionStart)}
-                    onKeyUp={(e) => setCursorOffset(e.currentTarget.selectionStart)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Tab') {
-                        e.preventDefault();
-                        const el = e.currentTarget;
-                        const start = el.selectionStart;
-                        const end = el.selectionEnd;
-                        const next = content.slice(0, start) + '  ' + content.slice(end);
-                        setContent(next);
-                        requestAnimationFrame(() => {
-                          el.selectionStart = el.selectionEnd = start + 2;
-                          setCursorOffset(start + 2);
-                        });
-                      }
-                    }}
-                  />
-                </div>
+                <YamlCodeEditor
+                  ref={editorRef}
+                  value={content}
+                  onChange={setContent}
+                  onCursorChange={setCursorOffset}
+                />
               </>
             )}
           </div>

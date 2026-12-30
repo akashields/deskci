@@ -420,6 +420,7 @@ body.is-resizing, body.is-resizing * {
   display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 12px;
 }
 
+.cm-editor-host { flex: 1; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .code-editor-wrap { flex: 1; display: flex; overflow: auto; background: #0a0e14; }
 .line-gutter {
   padding: 12px 10px 12px 12px; text-align: right; color: #484f58; background: #0d1117;
