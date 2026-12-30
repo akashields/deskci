@@ -89,7 +89,8 @@ func (s *Server) handleCreatePipeline(w http.ResponseWriter, r *http.Request) {
 
 	wsDir := strings.TrimSpace(body.WorkspaceDir)
 	if wsDir == "" {
-		wsDir = pDir
+		writeError(w, http.StatusBadRequest, "workspaceDir (source code folder) is required for each pipeline")
+		return
 	}
 	wsDir, _ = filepath.Abs(wsDir)
 

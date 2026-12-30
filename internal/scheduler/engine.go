@@ -307,7 +307,7 @@ func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 		wsDir = ctxWS
 	}
 	if wsDir == "" {
-		wsDir = filepath.Dir(absFile)
+		return nil, fmt.Errorf("no source workspace folder configured for this pipeline — edit the pipeline to set its workspaceDir")
 	}
 	wsDir, _ = filepath.Abs(wsDir)
 

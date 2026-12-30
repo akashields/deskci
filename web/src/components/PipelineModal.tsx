@@ -71,6 +71,10 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
       setErr('Pipeline name is required.');
       return;
     }
+    if (!workspaceDir.trim()) {
+      setErr('Source code workspace folder is required (click Browse or enter a path).');
+      return;
+    }
     setSubmitting(true);
     setErr(null);
     try {

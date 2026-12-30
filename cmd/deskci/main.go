@@ -489,12 +489,8 @@ func initStartupPaths(cmd *cobra.Command, st *store.Store, dataDir, file, pipeli
 	explicitPipelines := cmd.Flags().Changed("pipelines-dir") || os.Getenv("DESKCI_PIPELINES_DIR") != ""
 	explicitWS := cmd.Flags().Changed("workspace")
 
-	// Step 2: check saved settings & existing registered pipelines in SQLite
-	savedPipelinesDir, _ := st.GetSetting("pipelines_dir")
-	savedFile, _ := st.GetSetting("pipeline_file")
-	savedWS, _ := st.GetSetting("workspace_dir")
+	// Check persisted central pipelines root (defaults to ~/.deskci/pipelines)
 	savedRoot, _ := st.GetSetting("pipelines_root")
-	existingPipelines, _ := st.ListPipelineRecords()
 
 	defaultManagedRoot := savedRoot
 	if defaultManagedRoot == "" {
@@ -533,75 +529,10 @@ func initStartupPaths(cmd *cobra.Command, st *store.Store, dataDir, file, pipeli
 		return file, pipelinesDir, workspace
 	}
 
-	// If SQLite already has saved settings or registered pipelines, reuse them directly
-	if savedPipelinesDir != "" || savedFile != "" || savedWS != "" || len(existingPipelines) > 0 {
-		if savedPipelinesDir == "" {
-			savedPipelinesDir = defaultManagedRoot
-		}
-		return savedFile, savedPipelinesDir, savedWS
-	}
-
-	// Check if there is an actual deskci.yml right in the current directory
-	if cwdFile := resolveDefaultPipeline(""); cwdFile != "" {
-		cwdDir := filepath.Dir(cwdFile)
-		return cwdFile, cwdDir, cwdDir
-	}
-
-	// Brand-new setup with no flags, no saved state, and no deskci.yml in CWD:
-	// Prompt interactively instead of adopting an arbitrary folder like F:\Tools\Terminal!
-	if isInteractiveTerminal() {
-		reader := bufio.NewReader(os.Stdin)
-		fmt.Println("First-time DeskCI setup (no saved pipelines or deskci.yml in current directory).")
-		fmt.Println("Press Enter to accept defaults; you can change these anytime in the UI Settings tab.")
-		fmt.Println()
-
-		pDir := promptLine(reader, fmt.Sprintf("  Pipelines storage folder [%s]: ", defaultManagedRoot), defaultManagedRoot)
-		if pDir != "" {
-			pDir, _ = filepath.Abs(pDir)
-			_ = os.MkdirAll(pDir, 0o755)
-			_ = st.SetSetting("pipelines_root", pDir)
-			_ = st.SetSetting("pipelines_dir", pDir)
-		}
-
-		wsDir := promptLine(reader, "  Source workspace folder (optional, Enter to set later in UI): ", "")
-		if wsDir != "" {
-			wsDir, _ = filepath.Abs(wsDir)
-			_ = st.SetSetting("workspace_dir", wsDir)
-		}
-
-		pFile := promptLine(reader, "  Root deskci.yml path (optional, Enter to create in UI): ", "")
-		if pFile != "" {
-			if !filepath.IsAbs(pFile) && pDir != "" {
-				pFile = filepath.Join(pDir, pFile)
-			}
-			pFile, _ = filepath.Abs(pFile)
-			_ = st.SetSetting("pipeline_file", pFile)
-		}
-		fmt.Println()
-		return pFile, pDir, wsDir
-	}
-
-	// Non-interactive fallback: use managed ~/.deskci/pipelines and leave workspace blank (never CWD!)
+	// If no explicit flags were passed, simply start DeskCI against its central ~/.deskci home.
+	// Pipelines themselves explicitly require their workspaceDir & YAML location when created/run.
 	_ = os.MkdirAll(defaultManagedRoot, 0o755)
 	return "", defaultManagedRoot, ""
-}
-
-func isInteractiveTerminal() bool {
-	fi, err := os.Stdin.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
-}
-
-func promptLine(r *bufio.Reader, prompt, defaultVal string) string {
-	fmt.Print(prompt)
-	line, _ := r.ReadString('\n')
-	line = strings.TrimSpace(strings.Trim(strings.TrimSpace(line), `"`))
-	if line == "" {
-		return defaultVal
-	}
-	return line
 }
 
 func defaultDeskCIHome() string {
