@@ -18,6 +18,7 @@ import type { DraftValidationResponse, EditorFileInfo, PipelineRecord } from '..
 import { DagGraph } from './DagGraph';
 import { MatrixEditor } from './MatrixEditor';
 import { SnippetAssistant, type AssistantContext } from './SnippetAssistant';
+import { SplitResizer, usePersistedWidth } from './SplitResizer';
 import {
   appendChildBlock,
   blockAtOffset,
@@ -52,6 +53,24 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   const [cursorOffset, setCursorOffset] = useState(0);
   const [dragBlockId, setDragBlockId] = useState<string | null>(null);
   const [dropState, setDropState] = useState<{ id: string; pos: 'above' | 'below' } | null>(null);
+  const [sidebarW, setSidebarW, resetSidebarW] = usePersistedWidth(
+    'deskci.width.editorSidebar',
+    230,
+    150,
+    460
+  );
+  const [assistantW, setAssistantW, resetAssistantW] = usePersistedWidth(
+    'deskci.width.assistantDrawer',
+    320,
+    240,
+    620
+  );
+  const [previewW, setPreviewW, resetPreviewW] = usePersistedWidth(
+    'deskci.width.editorPreview',
+    420,
+    220,
+    1000
+  );
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState<DraftValidationResponse | null>(null);
   const [selectedPreviewJob, setSelectedPreviewJob] = useState<string | null>(null);
@@ -274,7 +293,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   return (
     <div className="editor-layout">
       {/* Left sidebar: workspace YAML files */}
-      <aside className="editor-sidebar">
+      <aside className="editor-sidebar" style={{ width: sidebarW }}>
         <div className="sidebar-head">
           <span>Pipeline Files</span>
           <div style={{ display: 'flex', gap: 4 }}>
@@ -349,6 +368,11 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
           </a>
         </div>
       </aside>
+
+      <SplitResizer
+        onResize={(dx) => setSidebarW((w) => w + dx)}
+        onReset={resetSidebarW}
+      />
 
       {/* Center: YAML / Matrix Editor */}
       <div className="editor-center">
@@ -659,23 +683,36 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
           </div>
 
           {showAssistant && (
-            <SnippetAssistant
-              yamlText={content}
-              availableJobs={availableJobs}
-              availableStages={availableStages}
-              availableLocks={availableLocks}
-              context={assistantCtx}
-              onClearContext={() => setAssistantCtx(null)}
-              onInsert={handleInsertSnippet}
-              onClose={() => {
-                setShowAssistant(false);
-                setAssistantCtx(null);
-              }}
-            />
+            <>
+              <SplitResizer
+                onResize={(dx) => setAssistantW((w) => w - dx)}
+                onReset={resetAssistantW}
+              />
+              <div className="assistant-drawer-host" style={{ width: assistantW }}>
+                <SnippetAssistant
+                  yamlText={content}
+                  availableJobs={availableJobs}
+                  availableStages={availableStages}
+                  availableLocks={availableLocks}
+                  context={assistantCtx}
+                  onClearContext={() => setAssistantCtx(null)}
+                  onInsert={handleInsertSnippet}
+                  onClose={() => {
+                    setShowAssistant(false);
+                    setAssistantCtx(null);
+                  }}
+                />
+              </div>
+            </>
           )}
 
+          <SplitResizer
+            onResize={(dx) => setPreviewW((w) => w - dx)}
+            onReset={resetPreviewW}
+          />
+
           {/* Live DAG Preview Pane */}
-          <div className="editor-preview-pane">
+          <div className="editor-preview-pane" style={{ width: previewW, flex: 'none' }}>
             <div className="preview-head">
               <span>Live DAG Preview</span>
               <span className="muted small">Updates automatically as you edit</span>

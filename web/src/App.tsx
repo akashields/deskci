@@ -43,6 +43,7 @@ import { DocsPortal } from './components/DocsPortal';
 import { SettingsPage } from './components/SettingsPage';
 import { PipelineModal, type PipelineModalMode } from './components/PipelineModal';
 import { HistoryPage } from './components/HistoryPage';
+import { SplitResizer, usePersistedWidth } from './components/SplitResizer';
 
 export default function App() {
   const [nav, setNav] = useState<'runs' | 'editor' | 'history' | 'agents' | 'docs' | 'settings'>('runs');
@@ -66,6 +67,18 @@ export default function App() {
   const [locks, setLocks] = useState<LockSnapshot[]>([]);
   const [showLauncher, setShowLauncher] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [runsSidebarW, setRunsSidebarW, resetRunsSidebarW] = usePersistedWidth(
+    'deskci.width.runsSidebar',
+    260,
+    180,
+    520
+  );
+  const [logDrawerW, setLogDrawerW, resetLogDrawerW] = usePersistedWidth(
+    'deskci.width.logDrawer',
+    520,
+    300,
+    1100
+  );
 
   const notify = (msg: string) => {
     setToast(msg);
@@ -454,7 +467,7 @@ export default function App() {
       ) : (
         <div className="workspace-layout">
           {/* Left sidebar: Run History */}
-          <aside className="runs-sidebar">
+          <aside className="runs-sidebar" style={{ width: runsSidebarW }}>
             <div className="sidebar-head">
               <span>Build Runs</span>
               <div className="scope-toggle">
@@ -522,6 +535,11 @@ export default function App() {
               )}
             </div>
           </aside>
+
+          <SplitResizer
+            onResize={(dx) => setRunsSidebarW((w) => w + dx)}
+            onReset={resetRunsSidebarW}
+          />
 
           {/* Main Run Detail Canvas */}
           <main className="run-main">
@@ -669,11 +687,19 @@ export default function App() {
                   </div>
 
                   {selectedJob && (
-                    <LogViewer
-                      job={selectedJob}
-                      logs={activeLogs}
-                      onClose={() => setSelectedJobId(null)}
-                    />
+                    <>
+                      <SplitResizer
+                        onResize={(dx) => setLogDrawerW((w) => w - dx)}
+                        onReset={resetLogDrawerW}
+                      />
+                      <div className="log-drawer-host" style={{ width: logDrawerW }}>
+                        <LogViewer
+                          job={selectedJob}
+                          logs={activeLogs}
+                          onClose={() => setSelectedJobId(null)}
+                        />
+                      </div>
+                    </>
                   )}
                 </div>
               </>
