@@ -158,6 +158,18 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sha, message }),
     }),
+  pickFolder: (initialDir?: string, title?: string) =>
+    jsonFetch<{ path: string; cancelled: boolean }>('/api/system/pick-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initialDir, title }),
+    }),
+  pickFile: (initialDir?: string, title?: string, filter?: string) =>
+    jsonFetch<{ path: string; cancelled: boolean }>('/api/system/pick-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initialDir, title, filter }),
+    }),
   updateSettings: (payload: { pipelinesDir?: string; pipelineFile?: string; workspaceDir?: string }) =>
     jsonFetch<StorageSettings>('/api/settings', {
       method: 'PUT',

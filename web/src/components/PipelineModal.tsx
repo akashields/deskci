@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Copy, Plus, Save, Trash2, X } from 'lucide-react';
+import { Copy, FolderOpen, Plus, Save, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { PipelineRecord } from '../types';
 
@@ -156,12 +156,29 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
 
             <div className="form-field">
               <label>Source Code Workspace Folder (TFVC branch, Git repo, or solution root)</label>
-              <input
-                type="text"
-                placeholder="e.g. C:\TFS\Dev or C:\TFS\Hotfix-27.1"
-                value={workspaceDir}
-                onChange={(e) => setWorkspaceDir(e.target.value)}
-              />
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  type="text"
+                  style={{ flex: 1 }}
+                  placeholder="e.g. C:\TFS\Dev or C:\TFS\Hotfix-27.1"
+                  value={workspaceDir}
+                  onChange={(e) => setWorkspaceDir(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn-ghost small"
+                  onClick={async () => {
+                    try {
+                      const res = await api.pickFolder(workspaceDir, 'Select Source Workspace Folder');
+                      if (!res.cancelled && res.path) setWorkspaceDir(res.path);
+                    } catch (e) {
+                      setErr(e instanceof Error ? e.message : String(e));
+                    }
+                  }}
+                >
+                  <FolderOpen size={13} /> Browse
+                </button>
+              </div>
               <span className="muted small">
                 Builds run here (`$(Build.SourcesDirectory)`). You can move or update this path anytime.
               </span>
@@ -211,12 +228,29 @@ export const PipelineModal: React.FC<PipelineModalProps> = ({
               </div>
               {showCustomYamlDir ? (
                 <div className="form-field">
-                  <input
-                    type="text"
-                    value={pipelinesDir}
-                    onChange={(e) => setPipelinesDir(e.target.value)}
-                    placeholder={`${pipelinesRoot}\\my-pipeline`}
-                  />
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      type="text"
+                      style={{ flex: 1 }}
+                      value={pipelinesDir}
+                      onChange={(e) => setPipelinesDir(e.target.value)}
+                      placeholder={`${pipelinesRoot}\\my-pipeline`}
+                    />
+                    <button
+                      type="button"
+                      className="btn-ghost small"
+                      onClick={async () => {
+                        try {
+                          const res = await api.pickFolder(pipelinesDir || pipelinesRoot, 'Select Pipeline YAML Folder');
+                          if (!res.cancelled && res.path) setPipelinesDir(res.path);
+                        } catch (e) {
+                          setErr(e instanceof Error ? e.message : String(e));
+                        }
+                      }}
+                    >
+                      <FolderOpen size={13} /> Browse
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="muted small">

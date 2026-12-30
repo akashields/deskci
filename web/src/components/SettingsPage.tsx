@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  FolderOpen,
   RotateCcw,
   Save,
   SlidersHorizontal,
@@ -109,6 +110,25 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onSaved }) => {
     }
   };
 
+  const handleBrowse = async (item: ConfigItem, current: string) => {
+    setError(null);
+    try {
+      const isFile = item.key === 'pipelineFile' || item.key.endsWith('Exe');
+      const filter =
+        item.key === 'pipelineFile'
+          ? 'YAML files (*.yml;*.yaml)|*.yml;*.yaml|All files (*.*)|*.*'
+          : 'Executables (*.exe)|*.exe|All files (*.*)|*.*';
+      const res = isFile
+        ? await api.pickFile('', `Select ${item.label}`, filter)
+        : await api.pickFolder(current, `Select ${item.label}`);
+      if (!res.cancelled && res.path) {
+        setDrafts((prev) => ({ ...prev, [item.key]: res.path }));
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const v = config?.validation;
 
   return (
@@ -207,16 +227,28 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onSaved }) => {
                   </div>
                   <div className="setting-control">
                     {item.editable ? (
-                      <input
-                        type="text"
-                        className="setting-input"
-                        value={current}
-                        placeholder={item.placeholder}
-                        spellCheck={false}
-                        onChange={(e) =>
-                          setDrafts((prev) => ({ ...prev, [item.key]: e.target.value }))
-                        }
-                      />
+                      <>
+                        <input
+                          type="text"
+                          className="setting-input"
+                          value={current}
+                          placeholder={item.placeholder}
+                          spellCheck={false}
+                          onChange={(e) =>
+                            setDrafts((prev) => ({ ...prev, [item.key]: e.target.value }))
+                          }
+                        />
+                        {item.type === 'path' && (
+                          <button
+                            type="button"
+                            className="btn-ghost small"
+                            title="Browse..."
+                            onClick={() => handleBrowse(item, current)}
+                          >
+                            <FolderOpen size={13} /> Browse
+                          </button>
+                        )}
+                      </>
                     ) : (
                       <code className="setting-readonly">{item.value || '—'}</code>
                     )}
