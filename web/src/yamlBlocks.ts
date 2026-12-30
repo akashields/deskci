@@ -5,6 +5,7 @@ export type YamlBlockKind = 'stage' | 'job' | 'step';
 export interface YamlBlock {
   id: string;
   kind: YamlBlockKind;
+  parentId: string | null;
   label: string;
   detail?: string;
   startOffset: number;
@@ -114,6 +115,7 @@ export function findYamlBlocks(yamlText: string): YamlBlock[] {
 
   const pushBlock = (
     kind: YamlBlockKind,
+    parentId: string | null,
     item: Node,
     label: string,
     detail: string,
@@ -126,6 +128,7 @@ export function findYamlBlocks(yamlText: string): YamlBlock[] {
     const block: YamlBlock = {
       id: `${kind}:${start}:${fallbackIdx}`,
       kind,
+      parentId,
       label,
       detail,
       startOffset: start,
@@ -140,17 +143,17 @@ export function findYamlBlocks(yamlText: string): YamlBlock[] {
     return block;
   };
 
-  const scanSteps = (stepsNode: unknown, prefix: string) => {
+  const scanSteps = (stepsNode: unknown, parentId: string | null, prefix: string) => {
     if (!isSeq(stepsNode)) return;
     stepsNode.items.forEach((stepItem, si) => {
       if (!isMap(stepItem)) return;
       const data = safeToJSON(stepItem);
       const { label, detail } = describeStep(data);
-      pushBlock('step', stepItem, label, detail, Number(`${prefix}${si}`) || si);
+      pushBlock('step', parentId, stepItem, label, detail, Number(`${prefix}${si}`) || si);
     });
   };
 
-  const scanJobs = (jobsNode: unknown, stageIdx: number) => {
+  const scanJobs = (jobsNode: unknown, parentStageId: string | null, stageIdx: number) => {
     if (!isSeq(jobsNode)) return;
     jobsNode.items.forEach((jobItem, ji) => {
       if (!isMap(jobItem)) return;
@@ -160,10 +163,10 @@ export function findYamlBlocks(yamlText: string): YamlBlock[] {
         (typeof data.job === 'string' && data.job) ||
         (typeof data.displayName === 'string' && data.displayName) ||
         `Job ${ji + 1}`;
-      const jb = pushBlock('job', jobItem, jName, 'job', stageIdx * 1000 + ji);
+      const jb = pushBlock('job', parentStageId, jobItem, jName, 'job', stageIdx * 1000 + ji);
       const stepsNode = jobItem.get('steps', true);
       if (stepsNode) {
-        scanSteps(stepsNode, `${stageIdx}${ji}`);
+        scanSteps(stepsNode, jb?.id ?? null, `${stageIdx}${ji}`);
       }
       if (jb && isSeq(stepsNode) && stepsNode.items.length > 0) {
         const firstStepRange = (stepsNode.items[0] as { range?: [number, number, number] }).range;
@@ -184,10 +187,10 @@ export function findYamlBlocks(yamlText: string): YamlBlock[] {
         (typeof data.stage === 'string' && data.stage) ||
         (typeof data.displayName === 'string' && data.displayName) ||
         `Stage ${si + 1}`;
-      const sb = pushBlock('stage', stageItem, sName, 'stage', si);
+      const sb = pushBlock('stage', null, stageItem, sName, 'stage', si);
       const jobsNode = stageItem.get('jobs', true);
       if (jobsNode) {
-        scanJobs(jobsNode, si);
+        scanJobs(jobsNode, sb?.id ?? null, si);
       }
       if (sb && isSeq(jobsNode) && jobsNode.items.length > 0) {
         const firstJobRange = (jobsNode.items[0] as { range?: [number, number, number] }).range;
@@ -205,6 +208,7 @@ export function findYamlBlocks(yamlText: string): YamlBlock[] {
     blocks.push({
       id: `job:root:0`,
       kind: 'job',
+      parentId: null,
       label: jName,
       detail: 'template job',
       startOffset: 0,
@@ -215,7 +219,7 @@ export function findYamlBlocks(yamlText: string): YamlBlock[] {
       childIndent: '  ',
       data,
     });
-    scanSteps(root.get('steps', true), '0');
+    scanSteps(root.get('steps', true), `job:root:0`, '0');
   }
 
   return blocks;
@@ -327,4 +331,70 @@ export function blockAtOffset(blocks: YamlBlock[], offset: number): YamlBlock | 
     }
   }
   return best;
+}
+
+/**
+ * Reorder a sibling block (stage, job, or step) immediately above or below another
+ * sibling in the same parent scope, preserving every nested child and comment verbatim.
+ */
+export function moveYamlSiblingBlock(
+  yamlText: string,
+  source: YamlBlock,
+  target: YamlBlock,
+  position: 'above' | 'below'
+): string {
+  if (source.id === target.id || source.kind !== target.kind || source.parentId !== target.parentId) {
+    return yamlText;
+  }
+  // Extract source text verbatim (without trailing newline)
+  const srcText = yamlText.slice(source.startOffset, source.endOffset);
+  let srcEndWithNL = source.endOffset;
+  if (yamlText[srcEndWithNL] === '\r' && yamlText[srcEndWithNL + 1] === '\n') {
+    srcEndWithNL += 2;
+  } else if (yamlText[srcEndWithNL] === '\n') {
+    srcEndWithNL += 1;
+  }
+
+  // Determine insertion offset in the ORIGINAL text
+  let insertAt = target.startOffset;
+  if (position === 'below') {
+    insertAt = target.endOffset;
+    if (yamlText[insertAt] === '\r' && yamlText[insertAt + 1] === '\n') {
+      insertAt += 2;
+    } else if (yamlText[insertAt] === '\n') {
+      insertAt += 1;
+    }
+  }
+
+  // No-op if already in that exact spot
+  if (insertAt >= source.startOffset && insertAt <= srcEndWithNL) {
+    return yamlText;
+  }
+
+  // Ensure the moved chunk ends with a newline matching the file's style
+  const nl = yamlText.includes('\r\n') ? '\r\n' : '\n';
+  const movedChunk = srcText + nl;
+
+  if (insertAt < source.startOffset) {
+    // Moving UP: remove source first? No — remove later range first so earlier offset stays exact
+    const withoutSrc = yamlText.slice(0, source.startOffset) + yamlText.slice(srcEndWithNL);
+    const needsNLBefore = insertAt > 0 && withoutSrc[insertAt - 1] !== '\n';
+    return (
+      withoutSrc.slice(0, insertAt) +
+      (needsNLBefore ? nl : '') +
+      movedChunk +
+      withoutSrc.slice(insertAt)
+    );
+  }
+  // Moving DOWN: remove source first, shift insertAt down by removed length
+  const removedLen = srcEndWithNL - source.startOffset;
+  const withoutSrc = yamlText.slice(0, source.startOffset) + yamlText.slice(srcEndWithNL);
+  const adjustedInsert = insertAt - removedLen;
+  const needsNLBefore = adjustedInsert > 0 && withoutSrc[adjustedInsert - 1] !== '\n';
+  return (
+    withoutSrc.slice(0, adjustedInsert) +
+    (needsNLBefore ? nl : '') +
+    movedChunk +
+    withoutSrc.slice(adjustedInsert)
+  );
 }

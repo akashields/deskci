@@ -5,6 +5,7 @@ import {
   FileCode,
   FilePlus,
   FolderCog,
+  GripVertical,
   ListTree,
   RotateCcw,
   Save,
@@ -22,6 +23,7 @@ import {
   blockAtOffset,
   findYamlBlocks,
   insertYamlSibling,
+  moveYamlSiblingBlock,
   replaceYamlBlock,
   type YamlBlock,
   type YamlBlockKind,
@@ -48,6 +50,8 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   const [showAssistant, setShowAssistant] = useState(false);
   const [assistantCtx, setAssistantCtx] = useState<AssistantContext | null>(null);
   const [cursorOffset, setCursorOffset] = useState(0);
+  const [dragBlockId, setDragBlockId] = useState<string | null>(null);
+  const [dropState, setDropState] = useState<{ id: string; pos: 'above' | 'below' } | null>(null);
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState<DraftValidationResponse | null>(null);
   const [selectedPreviewJob, setSelectedPreviewJob] = useState<string | null>(null);
@@ -440,61 +444,120 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                     No stages, jobs, or steps found in this file. Switch to YAML or use the Assistant to add one.
                   </div>
                 ) : (
-                  yamlBlocks.map((b) => (
-                    <div key={b.id} className={`outline-card kind-${b.kind}`}>
-                      <div className="outline-codelens">
-                        <button
-                          type="button"
-                          className="lens-btn primary"
-                          onClick={() => openBlockAction('edit', b, b.kind)}
-                        >
-                          Settings
-                        </button>
-                        <button
-                          type="button"
-                          className="lens-btn"
-                          onClick={() => openBlockAction('insert-above', b, b.kind)}
-                        >
-                          Insert {b.kind} above
-                        </button>
-                        <button
-                          type="button"
-                          className="lens-btn"
-                          onClick={() => openBlockAction('insert-below', b, b.kind)}
-                        >
-                          Insert {b.kind} below
-                        </button>
-                        {b.kind === 'job' && (
+                  yamlBlocks.map((b) => {
+                    const isDragging = dragBlockId === b.id;
+                    const dropClass =
+                      dropState?.id === b.id
+                        ? dropState.pos === 'above'
+                          ? 'drop-above'
+                          : 'drop-below'
+                        : '';
+                    const dragSrc = dragBlockId
+                      ? yamlBlocks.find((x) => x.id === dragBlockId)
+                      : null;
+                    const canDropHere =
+                      dragSrc != null &&
+                      dragSrc.id !== b.id &&
+                      dragSrc.kind === b.kind &&
+                      dragSrc.parentId === b.parentId;
+                    return (
+                      <div
+                        key={b.id}
+                        draggable
+                        onDragStart={(e) => {
+                          setDragBlockId(b.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', b.id);
+                        }}
+                        onDragOver={(e) => {
+                          if (!canDropHere) return;
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = 'move';
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const pos = e.clientY < rect.top + rect.height / 2 ? 'above' : 'below';
+                          if (dropState?.id !== b.id || dropState?.pos !== pos) {
+                            setDropState({ id: b.id, pos });
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dropState?.id === b.id) setDropState(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (dragSrc && canDropHere && dropState) {
+                            setContent((prev) =>
+                              moveYamlSiblingBlock(prev, dragSrc, b, dropState.pos)
+                            );
+                          }
+                          setDragBlockId(null);
+                          setDropState(null);
+                        }}
+                        onDragEnd={() => {
+                          setDragBlockId(null);
+                          setDropState(null);
+                        }}
+                        className={`outline-card kind-${b.kind} ${isDragging ? 'dragging' : ''} ${dropClass}`}
+                      >
+                        <div className="outline-codelens">
+                          <span
+                            className="drag-handle"
+                            title={`Drag to reorder this ${b.kind}${b.kind !== 'step' ? ' (moves everything under it)' : ''}`}
+                          >
+                            <GripVertical size={13} />
+                          </span>
                           <button
                             type="button"
-                            className="lens-btn accent"
-                            onClick={() => openBlockAction('append-child', b, 'step')}
+                            className="lens-btn primary"
+                            onClick={() => openBlockAction('edit', b, b.kind)}
                           >
-                            + New step
+                            Settings
                           </button>
-                        )}
-                        {b.kind === 'stage' && (
                           <button
                             type="button"
-                            className="lens-btn accent"
-                            onClick={() => openBlockAction('append-child', b, 'job')}
+                            className="lens-btn"
+                            onClick={() => openBlockAction('insert-above', b, b.kind)}
                           >
-                            + New job
+                            Insert {b.kind} above
                           </button>
-                        )}
+                          <button
+                            type="button"
+                            className="lens-btn"
+                            onClick={() => openBlockAction('insert-below', b, b.kind)}
+                          >
+                            Insert {b.kind} below
+                          </button>
+                          {b.kind === 'job' && (
+                            <button
+                              type="button"
+                              className="lens-btn accent"
+                              onClick={() => openBlockAction('append-child', b, 'step')}
+                            >
+                              + New step
+                            </button>
+                          )}
+                          {b.kind === 'stage' && (
+                            <button
+                              type="button"
+                              className="lens-btn accent"
+                              onClick={() => openBlockAction('append-child', b, 'job')}
+                            >
+                              + New job
+                            </button>
+                          )}
+                        </div>
+                        <div className="outline-row">
+                          <span className={`outline-badge kind-${b.kind}`}>{b.kind}</span>
+                          <strong className="outline-title">{b.label}</strong>
+                          {b.detail && b.detail !== b.kind && (
+                            <span className="step-kind">{b.detail}</span>
+                          )}
+                          <span className="outline-lines">
+                            L{b.startLine}–{b.endLine}
+                          </span>
+                        </div>
                       </div>
-                      <div className="outline-row">
-                        <span className={`outline-badge kind-${b.kind}`}>{b.kind}</span>
-                        <strong className="outline-title">{b.label}</strong>
-                        {b.detail && b.detail !== b.kind && (
-                          <span className="step-kind">{b.detail}</span>
-                        )}
-                        <span className="outline-lines">
-                          L{b.startLine}–{b.endLine}
-                        </span>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             ) : (

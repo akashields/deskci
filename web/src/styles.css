@@ -488,7 +488,17 @@ input, select { font-family: inherit; }
 }
 .outline-card {
   border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: 7px 10px; flex-shrink: 0;
+  transition: opacity 0.12s, box-shadow 0.12s;
 }
+.outline-card.dragging { opacity: 0.4; }
+.outline-card.drop-above { box-shadow: 0 -2px 0 0 var(--accent); }
+.outline-card.drop-below { box-shadow: 0 2px 0 0 var(--accent); }
+.drag-handle {
+  display: inline-flex; align-items: center; color: var(--muted); cursor: grab;
+  padding: 1px 2px; border-radius: 3px;
+}
+.drag-handle:hover { color: var(--text); background: var(--surface-2); }
+.drag-handle:active { cursor: grabbing; }
 .outline-card.kind-stage { border-left: 3px solid var(--purple); }
 .outline-card.kind-job { margin-left: 16px; border-left: 3px solid var(--accent); }
 .outline-card.kind-step { margin-left: 32px; border-left: 3px solid var(--green); }
