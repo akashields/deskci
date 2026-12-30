@@ -66,6 +66,30 @@ By default, DeskCI stores its database, logs, and managed pipeline configuration
 .\vscode-deskci\install.ps1
 ```
 
+### PowerShell Alias & Tab Completion
+
+You can invoke `deskci` without renaming the downloaded `deskci-windows-amd64.exe` binary by adding an alias and Cobra's built-in tab completion to your PowerShell `$PROFILE`:
+
+```powershell
+# Open (or create) your PowerShell profile
+if (!(Test-Path $PROFILE)) { New-Item -Type File -Path $PROFILE -Force | Out-Null }
+notepad $PROFILE
+```
+
+Add these lines (adjusting the path to wherever you placed `deskci-windows-amd64.exe`):
+
+```powershell
+# Run as `deskci` without renaming deskci-windows-amd64.exe
+Set-Alias -Name deskci -Value "C:\tools\deskci-windows-amd64.exe"
+
+# Enable PowerShell tab completion for `deskci` commands and flags
+deskci completion powershell | Out-String | Invoke-Expression
+```
+
+Reload your profile with `. $PROFILE`.
+
+*(Alternatively, if you prefer it to work from `cmd.exe`, VS Code tasks, and other tools—not just PowerShell—a tiny `deskci.cmd` shim on your `PATH` works everywhere without renaming the exe: `@"C:\tools\deskci-windows-amd64.exe" %*`.)*
+
 ### Connect an AI Assistant via MCP
 While DeskCI is running, add to your MCP client configuration:
 ```json
