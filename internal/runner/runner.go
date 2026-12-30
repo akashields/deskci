@@ -284,6 +284,9 @@ func runSingleStep(
 	if prependPaths != nil && len(*prependPaths) > 0 {
 		env = prependPathEnv(env, *prependPaths)
 	}
+	// Prevent MSBuild/dotnet node reuse from keeping inherited stdout/stderr pipes open
+	// after a build finishes or is cancelled (a classic deadlock on large .NET solutions).
+	env = append(env, "MSBUILDDISABLENODEREUSE=1", "DOTNET_CLI_USE_MSBUILD_SERVER=0")
 	for k, v := range vars {
 		envKey := strings.ToUpper(strings.NewReplacer(".", "_", "-", "_").Replace(k))
 		env = append(env, envKey+"="+v)
@@ -319,66 +322,99 @@ func runSingleStep(
 
 	consume := func(r io.Reader, stream string) {
 		defer wg.Done()
-		sc := bufio.NewScanner(r)
-		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			if vso, ok := ParseVSO(line); ok {
-				switch vso.Kind {
-				case "task.setvariable":
-					name := vso.Properties["variable"]
-					isOut := strings.EqualFold(vso.Properties["isoutput"], "true")
-					if name != "" {
-						varsMu.Lock()
-						vars[name] = vso.Value
-						if isOut {
-							outputs[name] = vso.Value
+		br := bufio.NewReaderSize(r, 64*1024)
+		for {
+			line, readErr := br.ReadString('\n')
+			if len(line) > 0 {
+				line = strings.TrimRight(line, "\r\n")
+				if vso, ok := ParseVSO(line); ok {
+					switch vso.Kind {
+					case "task.setvariable":
+						name := vso.Properties["variable"]
+						isOut := strings.EqualFold(vso.Properties["isoutput"], "true")
+						if name != "" {
+							varsMu.Lock()
+							vars[name] = vso.Value
+							if isOut {
+								outputs[name] = vso.Value
+							}
+							varsMu.Unlock()
+							if cb.OnSetVar != nil {
+								cb.OnSetVar(protocol.SetVarPayload{
+									RunID: job.RunID, JobID: job.JobID, Name: name, Value: vso.Value, IsOutput: isOut,
+								})
+							}
 						}
-						varsMu.Unlock()
-						if cb.OnSetVar != nil {
-							cb.OnSetVar(protocol.SetVarPayload{
-								RunID: job.RunID, JobID: job.JobID, Name: name, Value: vso.Value, IsOutput: isOut,
+						emitLog(stepIdx, "system", fmt.Sprintf("[var] %s = %s (output=%v)", name, vso.Value, isOut))
+						if readErr != nil {
+							return
+						}
+						continue
+					case "task.logissue":
+						itype := vso.Properties["type"]
+						if itype == "" {
+							itype = "warning"
+						}
+						if cb.OnIssue != nil {
+							cb.OnIssue(protocol.IssuePayload{
+								RunID: job.RunID, JobID: job.JobID,
+								Issue: store.Issue{Type: itype, Message: vso.Value, Step: step.Name, Source: "vso"},
 							})
 						}
+						emitLog(stepIdx, stream, line)
+						if readErr != nil {
+							return
+						}
+						continue
+					case "task.prependpath":
+						if vso.Value != "" {
+							resolved := resolveToolDir(vso.Value, workDir)
+							varsMu.Lock()
+							*prependPaths = append(*prependPaths, resolved)
+							varsMu.Unlock()
+							emitLog(stepIdx, "system", fmt.Sprintf("[path] prepended %s to PATH", resolved))
+						}
+						if readErr != nil {
+							return
+						}
+						continue
 					}
-					emitLog(stepIdx, "system", fmt.Sprintf("[var] %s = %s (output=%v)", name, vso.Value, isOut))
-					continue
-				case "task.logissue":
-					itype := vso.Properties["type"]
-					if itype == "" {
-						itype = "warning"
-					}
-					if cb.OnIssue != nil {
-						cb.OnIssue(protocol.IssuePayload{
-							RunID: job.RunID, JobID: job.JobID,
-							Issue: store.Issue{Type: itype, Message: vso.Value, Step: step.Name, Source: "vso"},
-						})
-					}
-					emitLog(stepIdx, stream, line)
-					continue
-				case "task.prependpath":
-					if vso.Value != "" {
-						resolved := resolveToolDir(vso.Value, workDir)
-						varsMu.Lock()
-						*prependPaths = append(*prependPaths, resolved)
-						varsMu.Unlock()
-						emitLog(stepIdx, "system", fmt.Sprintf("[path] prepended %s to PATH", resolved))
-					}
-					continue
 				}
-			}
 
-			if iss, ok := DetectCompilerIssue(line, step.Name); ok && cb.OnIssue != nil {
-				cb.OnIssue(protocol.IssuePayload{RunID: job.RunID, JobID: job.JobID, Issue: *iss})
+				if iss, ok := DetectCompilerIssue(line, step.Name); ok && cb.OnIssue != nil {
+					cb.OnIssue(protocol.IssuePayload{RunID: job.RunID, JobID: job.JobID, Issue: *iss})
+				}
+				emitLog(stepIdx, stream, line)
 			}
-			emitLog(stepIdx, stream, line)
+			if readErr != nil {
+				return
+			}
 		}
 	}
 
 	wg.Add(2)
 	go consume(stdoutPipe, "stdout")
 	go consume(stderrPipe, "stderr")
-	wg.Wait()
+
+	// Wait for pipes to drain, but never hang indefinitely after cancellation
+	// if a grandchild process (e.g. VBCSCompiler / MSBuild node) inherited the pipe handle.
+	readersDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(readersDone)
+	}()
+
+	select {
+	case <-readersDone:
+	case <-ctx.Done():
+		select {
+		case <-readersDone:
+		case <-time.After(3 * time.Second):
+			_ = stdoutPipe.Close()
+			_ = stderrPipe.Close()
+			emitLog(stepIdx, "system", "Force-closed output pipes after cancel timeout")
+		}
+	}
 
 	waitErr := cmd.Wait()
 	if waitErr != nil {

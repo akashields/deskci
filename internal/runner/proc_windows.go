@@ -5,6 +5,7 @@ package runner
 import (
 	"context"
 	"os/exec"
+	"strconv"
 	"syscall"
 	"unsafe"
 
@@ -48,8 +49,11 @@ func startWithProcessTree(ctx context.Context, cmd *exec.Cmd) (cleanup func(), e
 		return func() {}, err
 	}
 
+	assigned := false
 	if procHandle, herr := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid)); herr == nil {
-		_ = windows.AssignProcessToJobObject(jobHandle, procHandle)
+		if windows.AssignProcessToJobObject(jobHandle, procHandle) == nil {
+			assigned = true
+		}
 		_ = windows.CloseHandle(procHandle)
 	}
 
@@ -59,6 +63,11 @@ func startWithProcessTree(ctx context.Context, cmd *exec.Cmd) (cleanup func(), e
 		case <-ctx.Done():
 			_ = windows.TerminateJobObject(jobHandle, 1)
 			if cmd.Process != nil {
+				// Always run taskkill /F /T as a belt-and-suspenders fallback in case
+				// a grandchild process escaped or AssignProcessToJobObject was blocked.
+				if !assigned {
+					_ = exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
+				}
 				_ = cmd.Process.Kill()
 			}
 		case <-done:

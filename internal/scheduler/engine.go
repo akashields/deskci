@@ -579,10 +579,12 @@ func (e *Engine) RetryFailed(runID string) (*store.RunRecord, error) {
 }
 
 // CancelRun cancels all pending/queued jobs and sends cancel requests to running agents.
+// If any agent fails to acknowledge completion within 5 seconds, those jobs are force-marked
+// cancelled so the UI never stays stuck in "running".
 func (e *Engine) CancelRun(runID string) error {
 	e.mu.Lock()
-	ar, ok := e.runs[runID]
-	if !ok {
+	ar, err := e.ensureActiveRunLocked(runID)
+	if err != nil {
 		e.mu.Unlock()
 		return fmt.Errorf("run %s is not active", runID)
 	}
@@ -595,6 +597,7 @@ func (e *Engine) CancelRun(runID string) error {
 		jobID  string
 	}
 	var toNotify []cancelTarget
+	hasInFlight := false
 
 	for _, jr := range ar.jobs {
 		switch jr.Status {
@@ -604,8 +607,18 @@ func (e *Engine) CancelRun(runID string) error {
 			_ = e.store.UpdateJobRun(jr)
 			cancelledEvents = append(cancelledEvents, *jr)
 		case "leased", "running":
+			hasInFlight = true
 			if ag, ok := e.agents[jr.AgentID]; ok {
 				toNotify = append(toNotify, cancelTarget{sender: ag.sender, jobID: jr.JobID})
+			} else {
+				// Agent is no longer connected — force-cancel immediately
+				jr.Status = "cancelled"
+				jr.ErrorMsg = "cancelled (agent offline)"
+				jr.FinishedAt = &now
+				_ = e.store.UpdateJobRun(jr)
+				e.releaseLocksLocked(runID, jr.JobID)
+				cancelledEvents = append(cancelledEvents, *jr)
+				hasInFlight = false
 			}
 		}
 	}
@@ -627,6 +640,58 @@ func (e *Engine) CancelRun(runID string) error {
 		e.broadcast(protocol.UIEvent{Type: "job_updated", RunID: runID, JobID: jr.JobID, Data: jr})
 	}
 	e.broadcast(protocol.UIEvent{Type: "run_updated", RunID: runID, Data: runCopy})
+
+	// Safety watchdog: force-finalize any job still stuck in leased/running after 5s
+	if hasInFlight {
+		go func() {
+			time.Sleep(5 * time.Second)
+			e.mu.Lock()
+			ar2, ok := e.runs[runID]
+			if !ok || !ar2.cancelReq {
+				e.mu.Unlock()
+				return
+			}
+			ts := time.Now().UTC()
+			var forced []store.JobRunRecord
+			for _, jr := range ar2.jobs {
+				if jr.Status == "leased" || jr.Status == "running" {
+					jr.Status = "cancelled"
+					jr.ErrorMsg = "force-cancelled after agent timeout"
+					jr.FinishedAt = &ts
+					for i := range jr.Steps {
+						if jr.Steps[i].Status == "running" || jr.Steps[i].Status == "pending" {
+							jr.Steps[i].Status = "cancelled"
+							jr.Steps[i].FinishedAt = &ts
+							_ = e.store.UpdateStepRun(&jr.Steps[i])
+						}
+					}
+					_ = e.store.UpdateJobRun(jr)
+					if ag, ok := e.agents[jr.AgentID]; ok {
+						delete(ag.activeSlots, jr.SlotIndex)
+						ag.record.BusySlots = len(ag.activeSlots)
+						_ = e.store.UpsertAgent(&ag.record)
+					}
+					e.releaseLocksLocked(runID, jr.JobID)
+					forced = append(forced, *jr)
+				}
+			}
+			if len(forced) == 0 {
+				e.mu.Unlock()
+				return
+			}
+			e.checkRunCompletionLocked(ar2)
+			rc := *ar2.record
+			rc.JobCounts = computeCounts(ar2.jobs)
+			locksSnap := e.lockSnapshotsLocked()
+			e.mu.Unlock()
+
+			for _, jr := range forced {
+				e.broadcast(protocol.UIEvent{Type: "job_updated", RunID: runID, JobID: jr.JobID, Data: jr})
+			}
+			e.broadcast(protocol.UIEvent{Type: "locks_updated", Data: locksSnap})
+			e.broadcast(protocol.UIEvent{Type: "run_updated", RunID: runID, Data: rc})
+		}()
+	}
 	return nil
 }
 
