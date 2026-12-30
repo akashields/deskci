@@ -798,6 +798,33 @@ func (s *Store) ClearJobLog(runID, jobID string) error {
 	return nil
 }
 
+// DeleteRun removes a run record (plus its jobs/steps) from SQLite and deletes
+// its persisted logs and server-hosted artifacts directories.
+func (s *Store) DeleteRun(runID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, q := range []string{
+		`DELETE FROM step_runs WHERE run_id = ?`,
+		`DELETE FROM job_runs WHERE run_id = ?`,
+		`DELETE FROM runs WHERE id = ?`,
+	} {
+		if _, err := tx.Exec(q, runID); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	_ = os.RemoveAll(filepath.Join(s.dataDir, "logs", runID))
+	_ = os.RemoveAll(filepath.Join(s.dataDir, "artifacts", runID))
+	return nil
+}
+
 // ReadLogs loads all persisted log entries for a job.
 func (s *Store) ReadLogs(runID, jobID string) ([]LogEntry, error) {
 	logPath := filepath.Join(s.dataDir, "logs", runID, fmt.Sprintf("%s.jsonl", sanitizeFileName(jobID)))

@@ -112,6 +112,8 @@ export const api = {
     }),
   cancelRun: (id: string) =>
     jsonFetch<{ status: string }>(`/api/runs/${id}/cancel`, { method: 'POST' }),
+  deleteRun: (id: string) =>
+    jsonFetch<{ deleted: boolean }>(`/api/runs/${id}`, { method: 'DELETE' }),
   retryRun: (id: string) =>
     jsonFetch<RunRecord>(`/api/runs/${id}/retry`, { method: 'POST' }),
   getJobLogs: (runId: string, jobId: string) =>

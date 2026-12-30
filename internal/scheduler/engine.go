@@ -630,6 +630,27 @@ func (e *Engine) CancelRun(runID string) error {
 	return nil
 }
 
+// DeleteRun removes a completed/failed/cancelled run from memory, SQLite, logs, and artifacts.
+func (e *Engine) DeleteRun(runID string) error {
+	e.mu.Lock()
+	if ar, ok := e.runs[runID]; ok && ar.record.Status == "running" {
+		e.mu.Unlock()
+		return fmt.Errorf("cannot delete run %s while it is still running (cancel it first)", runID)
+	}
+	if _, err := e.store.GetRun(runID); err != nil {
+		e.mu.Unlock()
+		return fmt.Errorf("run %s not found", runID)
+	}
+	delete(e.runs, runID)
+	err := e.store.DeleteRun(runID)
+	e.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	e.broadcast(protocol.UIEvent{Type: "run_deleted", RunID: runID, Data: map[string]string{"id": runID}})
+	return nil
+}
+
 // RegisterAgent connects an agent and immediately triggers job dispatch.
 func (e *Engine) RegisterAgent(sender AgentSender, info protocol.RegisterPayload) store.AgentRecord {
 	now := time.Now().UTC()

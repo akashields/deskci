@@ -18,6 +18,7 @@ import {
   History as HistoryIcon,
   Radio,
   Settings as SettingsIcon,
+  Trash2,
 } from 'lucide-react';
 import { api, formatDuration } from './api';
 import type {
@@ -150,6 +151,11 @@ export default function App() {
           const r = evt.data as RunRecord;
           setRuns((prev) => [r, ...prev.filter((x) => x.id !== r.id)]);
           setSelectedRunId(r.id);
+        } else if (evt.type === 'run_deleted' && evt.runId) {
+          const delId = evt.runId;
+          setRuns((prev) => prev.filter((x) => x.id !== delId));
+          setSelectedRunId((cur) => (cur === delId ? null : cur));
+          setRunDetail((prev) => (prev && prev.run.id === delId ? null : prev));
         } else if (evt.type === 'run_updated') {
           const r = evt.data as RunRecord;
           setRuns((prev) => prev.map((x) => (x.id === r.id ? r : x)));
@@ -257,6 +263,23 @@ export default function App() {
     try {
       await api.cancelRun(runDetail.run.id);
       notify(`Cancelling run ${runDetail.run.buildNumber}...`);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDeleteRun = async () => {
+    if (!runDetail) return;
+    const { id, buildNumber } = runDetail.run;
+    if (!window.confirm(`Delete build ${buildNumber} and its logs/artifacts?`)) return;
+    try {
+      await api.deleteRun(id);
+      const remaining = runs.filter((x) => x.id !== id);
+      setRuns(remaining);
+      setRunDetail(null);
+      setSelectedJobId(null);
+      setSelectedRunId(remaining[0]?.id ?? null);
+      notify(`Deleted build ${buildNumber}`);
     } catch (e) {
       notify(e instanceof Error ? e.message : String(e));
     }
@@ -553,6 +576,15 @@ export default function App() {
                     {canRetry && (
                       <button className="btn-warn" onClick={handleRetryFailed}>
                         <RotateCcw size={14} /> Retry Failed & Downstream
+                      </button>
+                    )}
+                    {run.status !== 'running' && (
+                      <button
+                        className="btn-ghost"
+                        onClick={handleDeleteRun}
+                        title="Delete this build and its logs/artifacts"
+                      >
+                        <Trash2 size={14} /> Delete
                       </button>
                     )}
                   </div>
