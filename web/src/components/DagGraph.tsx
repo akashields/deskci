@@ -59,6 +59,9 @@ export const DagGraph: React.FC<DagGraphProps> = ({
   const [filter, setFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [hoveredJob, setHoveredJob] = useState<string | null>(null);
+  const [layoutMode, setLayoutMode] = useState<'stage' | 'dependency'>(() =>
+    stages.length <= 1 && jobs.some((j) => (j.dependsOn?.length || 0) > 0) ? 'dependency' : 'stage'
+  );
 
   const jobMap = useMemo(() => {
     const m = new Map<string, JobRunRecord>();
@@ -85,16 +88,71 @@ export const DagGraph: React.FC<DagGraphProps> = ({
     return out;
   }, [jobs, filter, query]);
 
-  // Compute node positions per stage column
+  // Compute node positions either by Stage column or by topological dependency depth
   const layout = useMemo(() => {
     const positions = new Map<string, { x: number; y: number }>();
-    const stageCols: { stage: StageInfo; x: number; jobIds: string[] }[] = [];
+    const stageCols: { key: string; title: string; x: number; jobIds: string[] }[] = [];
     let maxY = 260;
+
+    if (layoutMode === 'dependency') {
+      // Compute longest-path topological depth for every job
+      const depthCache = new Map<string, number>();
+      const visiting = new Set<string>();
+      const getDepth = (jid: string): number => {
+        const cached = depthCache.get(jid);
+        if (cached !== undefined) return cached;
+        if (visiting.has(jid)) return 0;
+        visiting.add(jid);
+        const j = jobMap.get(jid);
+        let d = 0;
+        if (j) {
+          for (const depId of j.dependsOn || []) {
+            if (jobMap.has(depId)) {
+              const dd = getDepth(depId) + 1;
+              if (dd > d) d = dd;
+            }
+          }
+        }
+        visiting.delete(jid);
+        depthCache.set(jid, d);
+        return d;
+      };
+
+      const buckets = new Map<number, string[]>();
+      let maxDepth = 0;
+      for (const j of jobs) {
+        if (!filteredSet.has(j.jobId)) continue;
+        const d = getDepth(j.jobId);
+        if (d > maxDepth) maxDepth = d;
+        if (!buckets.has(d)) buckets.set(d, []);
+        buckets.get(d)!.push(j.jobId);
+      }
+
+      const colCount = maxDepth + 1;
+      for (let d = 0; d < colCount; d++) {
+        const visibleIds = buckets.get(d) || [];
+        const x = PAD_X + d * (NODE_W + COL_GAP);
+        stageCols.push({
+          key: `depth-${d}`,
+          title: d === 0 ? 'Layer 1 (Roots)' : `Layer ${d + 1}`,
+          x,
+          jobIds: visibleIds,
+        });
+        visibleIds.forEach((jid, rowIdx) => {
+          const y = PAD_Y + rowIdx * (NODE_H + ROW_GAP);
+          positions.set(jid, { x, y });
+          if (y + NODE_H + 40 > maxY) maxY = y + NODE_H + 40;
+        });
+      }
+
+      const width = Math.max(820, PAD_X * 2 + colCount * NODE_W + Math.max(0, colCount - 1) * COL_GAP);
+      return { positions, stageCols, width, height: maxY };
+    }
 
     stages.forEach((st, colIdx) => {
       const x = PAD_X + colIdx * (NODE_W + COL_GAP);
       const visibleIds = st.jobIds.filter((id) => filteredSet.has(id));
-      stageCols.push({ stage: st, x, jobIds: visibleIds });
+      stageCols.push({ key: st.id, title: st.displayName, x, jobIds: visibleIds });
       visibleIds.forEach((jid, rowIdx) => {
         const y = PAD_Y + rowIdx * (NODE_H + ROW_GAP);
         positions.set(jid, { x, y });
@@ -104,7 +162,7 @@ export const DagGraph: React.FC<DagGraphProps> = ({
 
     const width = Math.max(820, PAD_X * 2 + stages.length * NODE_W + Math.max(0, stages.length - 1) * COL_GAP);
     return { positions, stageCols, width, height: maxY };
-  }, [stages, filteredSet]);
+  }, [stages, jobs, jobMap, filteredSet, layoutMode]);
 
   // Highlight direct dependencies/dependents of hovered or selected node
   const focusId = hoveredJob || selectedJobId;
@@ -172,27 +230,45 @@ export const DagGraph: React.FC<DagGraphProps> = ({
             </button>
           ))}
         </div>
-        <div className="search-box">
-          <Search size={14} />
-          <input
-            type="text"
-            placeholder="Filter jobs, stages, agents..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div className="mode-toggle" title="Switch between Stage columns and topological dependency layers">
+            <button
+              type="button"
+              className={`mode-btn ${layoutMode === 'stage' ? 'active' : ''}`}
+              onClick={() => setLayoutMode('stage')}
+            >
+              By Stage
+            </button>
+            <button
+              type="button"
+              className={`mode-btn ${layoutMode === 'dependency' ? 'active' : ''}`}
+              onClick={() => setLayoutMode('dependency')}
+            >
+              By Dependency
+            </button>
+          </div>
+          <div className="search-box">
+            <Search size={14} />
+            <input
+              type="text"
+              placeholder="Filter jobs, stages, agents..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
         </div>
       </div>
 
       <div className="dag-scroll">
         <div className="dag-canvas" style={{ width: layout.width, height: layout.height }}>
-          {/* Stage column headers */}
+          {/* Column headers (Stages or Dependency Layers) */}
           {layout.stageCols.map((col) => (
             <div
-              key={col.stage.id}
+              key={col.key}
               className="stage-header"
               style={{ left: col.x, top: 14, width: NODE_W }}
             >
-              <span className="stage-title">{col.stage.displayName}</span>
+              <span className="stage-title">{col.title}</span>
               <span className="stage-count">{col.jobIds.length}</span>
             </div>
           ))}

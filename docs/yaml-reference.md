@@ -15,6 +15,21 @@ A DeskCI pipeline is a **Directed Acyclic Graph (DAG)** of:
 - **Collision-Free Local Parallelism:** Multiple local agents share the pipeline's source working tree (no multi-GB copying). Use `locks:` (named semaphores) to serialize any two jobs that touch the same shared `.csproj`/`.vbproj` (`bin/`/`obj/`), NuGet restore, or LocalDB.
 - **Failure Handling:** By default, independent branches continue running when one job fails, while only transitive downstream dependents are marked `skipped`. Fix the bug and click **Retry Failed & Downstream** without rebuilding already-passed jobs.
 
+### Stages vs. Jobs vs. Steps — Recommended Pattern
+> **For AI Assistants & Authors:** Do **not** remove `stages:` just to achieve parallelism, and do **not** rely solely on stage-level `dependsOn:` when branches can overlap.
+
+| Construct | Execution Semantics | When to Use |
+| :--- | :--- | :--- |
+| **`step:`** | Runs **strictly sequentially** on **one agent slot** (shares process tree, `PATH`, and `workingDirectory`). | Ordered actions inside a single build unit (e.g. `restore` → `build` → `test` → `publish`). |
+| **`job:`** | The unit of **parallelism and agent distribution**. Runs concurrently across slots on one machine or across machines (`demands:`). | Independent solutions, apps, libraries, container builds, or deployments that can run in parallel. |
+| **`stage:`** | **Visual grouping / column** plus optional shared `variables:` and coarse `dependsOn:` barriers. | Organizing logical layers (e.g. `Prepare` → `Core Libs` → `Domains` → `Apps` → `Deploy`) so the DAG reads cleanly left to right. |
+
+**Best practice:**
+1. Keep **4–5 logical Stages** as readable horizontal columns.
+2. Put **explicit job-level `dependsOn: [UpstreamJob]`** on jobs so fast branches start immediately across stage boundaries instead of waiting for unrelated jobs in the previous stage.
+3. In the **DAG Graph**, toggle **`By Stage` | `By Dependency`** anytime to view columns either by stage grouping or by topological dependency layer (`Layer 1 (Roots)` → `Layer 2` → ...). Single-stage pipelines with job dependencies default to **`By Dependency`** automatically.
+4. Use the **Gantt Timeline** tab to verify actual parallel overlap across worker slots.
+
 ---
 
 ## 2. Multi-Pipeline Registry, `~/.deskci` Storage & Branch Workflows
