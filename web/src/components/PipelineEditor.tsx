@@ -23,6 +23,7 @@ import { YamlCodeEditor, type YamlCodeEditorHandle } from './YamlCodeEditor';
 import {
   appendChildBlock,
   blockAtOffset,
+  findMatrixRowRange,
   findYamlBlocks,
   insertYamlSibling,
   moveYamlSiblingBlock,
@@ -117,16 +118,26 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
             const match = blocks.find(
               (b) => b.kind === 'job' && (String(b.data.job ?? '') === jumpId || b.label === jumpId)
             );
-            if (!match) return;
-            setCursorOffset(match.startOffset);
-            requestAnimationFrame(() => {
-              const card = document.querySelector(`[data-block-id="${CSS.escape(match.id)}"]`);
-              if (card) {
-                card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                return;
-              }
-              editorRef.current?.selectAndScroll(match.startOffset, match.endOffset);
-            });
+            if (match) {
+              setCursorOffset(match.startOffset);
+              requestAnimationFrame(() => {
+                const card = document.querySelector(`[data-block-id="${CSS.escape(match.id)}"]`);
+                if (card) {
+                  card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  return;
+                }
+                editorRef.current?.selectAndScroll(match.startOffset, match.endOffset);
+              });
+              return;
+            }
+            const matrixRow = findMatrixRowRange(normalized, jumpId);
+            if (matrixRow) {
+              setMode('yaml');
+              setCursorOffset(matrixRow.startOffset);
+              setTimeout(() => {
+                editorRef.current?.selectAndScroll(matrixRow.startOffset, matrixRow.endOffset);
+              }, 30);
+            }
           }, 40);
         }
       })
@@ -254,21 +265,35 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
         (String(b.data.job ?? '') === jobId || b.label === jobId)
     );
     if (!match) {
-      // Search other pipeline YAML files and auto-switch to the one defining this job!
+      // Check if it's a matrix row in the current file first!
+      const localMatrixRow = findMatrixRowRange(content, jobId);
+      if (localMatrixRow) {
+        setMode('yaml');
+        setCursorOffset(localMatrixRow.startOffset);
+        setTimeout(() => {
+          editorRef.current?.selectAndScroll(localMatrixRow.startOffset, localMatrixRow.endOffset);
+        }, 30);
+        return;
+      }
+
+      // Search other pipeline YAML files (both direct jobs AND matrix rows) and auto-switch!
       for (const f of files) {
         if (f.path === activePath) continue;
         try {
           const res = await api.readEditorFile(f.path, pipelineId);
-          const blocks = findYamlBlocks(res.content.replace(/\r\n/g, '\n'));
+          const norm = res.content.replace(/\r\n/g, '\n');
+          const blocks = findYamlBlocks(norm);
           const found = blocks.find(
             (b) => b.kind === 'job' && (String(b.data.job ?? '') === jobId || b.label === jobId)
           );
-          if (found) {
+          const foundMatrix = !found ? findMatrixRowRange(norm, jobId) : null;
+          if (found || foundMatrix) {
             if (isDirty) {
               onSaved?.(`Job "${jobId}" is in ${f.path} (save or revert current edits before switching).`);
               return;
             }
             pendingJumpJobRef.current = jobId;
+            if (foundMatrix) setMode('yaml');
             setActivePath(f.path);
             return;
           }
@@ -276,7 +301,7 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
           // ignore unreadable file
         }
       }
-      onSaved?.(`Job "${jobId}" comes from a matrix template (no direct job block found).`);
+      onSaved?.(`Could not locate YAML definition for "${jobId}".`);
       return;
     }
 

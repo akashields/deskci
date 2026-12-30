@@ -319,6 +319,38 @@ export function appendChildBlock(
 }
 
 /**
+ * Find the exact line range of a matrix row defining `jobId` inside a `template:` + `matrix:` block
+ * (e.g. `- { name: Build_Qnxt_DataServices, ... }` or multi-line `- name: Build_Qnxt_DataServices`).
+ */
+export function findMatrixRowRange(
+  yamlText: string,
+  jobId: string
+): { startOffset: number; endOffset: number; startLine: number; endLine: number } | null {
+  if (!yamlText || !jobId) return null;
+  const normalized = yamlText.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const escaped = jobId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Match inline flow object `{ name: JobId ... }` or block list `- name: JobId`
+  const rowRe = new RegExp(`^(\\s*)-\\s*(?:\\{\\s*name:\\s*["']?${escaped}["']?(?:\\s|,|\\})|name:\\s*["']?${escaped}["']?\\s*$)`);
+  const contRe = new RegExp(`^(\\s*)name:\\s*["']?${escaped}["']?\\s*$`);
+
+  let offset = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (rowRe.test(line) || contRe.test(line)) {
+      return {
+        startOffset: offset,
+        endOffset: offset + line.length,
+        startLine: i + 1,
+        endLine: i + 1,
+      };
+    }
+    offset += line.length + 1;
+  }
+  return null;
+}
+
+/**
  * Return the innermost YAML block containing the given character offset.
  */
 export function blockAtOffset(blocks: YamlBlock[], offset: number): YamlBlock | null {
