@@ -76,8 +76,8 @@ export default function App() {
   const [logDrawerW, setLogDrawerW, resetLogDrawerW] = usePersistedWidth(
     'deskci.width.logDrawer',
     520,
-    300,
-    1100
+    240,
+    1800
   );
 
   const notify = (msg: string) => {

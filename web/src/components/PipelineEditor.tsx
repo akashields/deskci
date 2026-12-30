@@ -67,9 +67,9 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   );
   const [previewW, setPreviewW, resetPreviewW] = usePersistedWidth(
     'deskci.width.editorPreview',
-    420,
-    220,
-    1000
+    460,
+    160,
+    2200
   );
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState<DraftValidationResponse | null>(null);
