@@ -67,6 +67,7 @@ export default function App() {
   const [locks, setLocks] = useState<LockSnapshot[]>([]);
   const [showLauncher, setShowLauncher] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string>('');
   const [runsSidebarW, setRunsSidebarW, resetRunsSidebarW] = usePersistedWidth(
     'deskci.width.runsSidebar',
     260,
@@ -93,12 +94,15 @@ export default function App() {
       const pid = overridePid ?? pList.activePipelineId ?? pList.pipelines[0]?.id ?? '';
       setActivePipelineId(pid);
 
-      const [meta, rList, agList, lkList] = await Promise.all([
+      const [meta, rList, agList, lkList, cfg] = await Promise.all([
         api.getPipeline(pid || undefined).catch(() => null),
         api.listRuns(),
         api.listAgents(),
         api.listLocks(),
+        api.getConfig().catch(() => null),
       ]);
+      const verItem = cfg?.items?.find((i) => i.key === 'version');
+      if (verItem?.value) setAppVersion(verItem.value);
       if (meta) setPipelineMeta(meta);
       setRuns(rList);
       setAgents(agList);
@@ -323,7 +327,14 @@ export default function App() {
       <header className="topbar">
         <div className="brand">
           <Hammer size={20} className="brand-icon" />
-          <span className="brand-name">DESKCI</span>
+          <div className="brand-stack">
+            <span className="brand-name">DESKCI</span>
+            {appVersion && (
+              <span className="brand-version" title={`DeskCI ${appVersion}`}>
+                {appVersion.startsWith('v') || appVersion === 'dev' ? appVersion : `v${appVersion}`}
+              </span>
+            )}
+          </div>
 
           <div className="pipeline-switcher">
             <select

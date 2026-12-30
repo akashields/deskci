@@ -28,6 +28,8 @@ input, select { font-family: inherit; }
   padding: 0 18px; background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0;
 }
 .brand { display: flex; align-items: center; gap: 8px; }
+.brand-stack { display: flex; flex-direction: column; line-height: 1.05; }
+.brand-version { font-size: 9.5px; font-family: var(--font-mono); color: var(--muted); letter-spacing: 0.4px; }
 .brand-icon { color: var(--accent); }
 .brand-name { font-weight: 800; letter-spacing: 1.5px; font-size: 15px; }
 .brand-sub { color: var(--muted); font-size: 12px; margin-left: 6px; padding-left: 10px; border-left: 1px solid var(--border); }
