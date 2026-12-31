@@ -77,6 +77,7 @@ type Engine struct {
 	defaultWS           string
 	runs                map[string]*activeRun
 	agents              map[string]*connectedAgent
+	rrIndex             int                  // Round-robin tie-breaker cursor across agents
 	brokerLeases        map[string]time.Time // "runID:jobID" -> last lease request timestamp
 	lockCaps            map[string]int
 	lockHolders         map[string]map[string]bool // lockName -> set of "runID:jobID"
@@ -1524,7 +1525,16 @@ func (e *Engine) findAvailableAgentLocked(demands []string, sourcesMode string) 
 	}
 	sort.Strings(agentIDs)
 
-	for _, id := range agentIDs {
+	n := len(agentIDs)
+	if n == 0 {
+		return nil, -1
+	}
+	startIdx := e.rrIndex % n
+	bestIdx := -1
+
+	for offset := 0; offset < n; offset++ {
+		idx := (startIdx + offset) % n
+		id := agentIDs[idx]
 		ag := e.agents[id]
 		if ag.record.Status != "online" || ag.record.Drained {
 			continue
@@ -1544,10 +1554,14 @@ func (e *Engine) findAvailableAgentLocked(demands []string, sourcesMode string) 
 					best = ag
 					bestSlot = s
 					bestLoad = len(ag.activeSlots)
+					bestIdx = idx
 					break
 				}
 			}
 		}
+	}
+	if bestIdx >= 0 {
+		e.rrIndex = (bestIdx + 1) % n
 	}
 	return best, bestSlot
 }
