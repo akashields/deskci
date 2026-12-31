@@ -763,6 +763,14 @@ If `stdoutLog` and/or `stderrLog` are set, DeskCI creates parent directories as 
 stdoutLog: logs/stdout.log
 stderrLog: logs/stderr.log
 
+# Optional shared HTTPS/TLS configuration (also supported nested under server:, up:, or broker:)
+# tls:
+#   pfxFile: certs/wildcard.pfx
+#   pfxPassword: "<password>"     # or env: DESKCI_TLS_PFX_PASSWORD
+#   # certFile: certs/fullchain.pem
+#   # keyFile: certs/privkey.pem
+#   # thumbprint: "AB12CD34..."   # Windows Cert:\LocalMachine\My or CurrentUser\My
+
 # Settings for `deskci agent run`
 agent:
   name: build-agent-1
@@ -864,3 +872,30 @@ deskci.exe agent service install --service-name deskci-agent-a2 --working-dir C:
 deskci.exe agent service start --service-name deskci-agent-a1
 deskci.exe agent service start --service-name deskci-agent-a2
 ```
+
+### Optional HTTPS / TLS (Wildcard PFX/P12, PEM, or Windows Certificate Store)
+`deskci up`, `deskci server`, and `deskci broker` all support pure-Go TLS 1.2+ (`CGO_ENABLED=0`) via **PFX/PKCS#12**, **PEM (`.crt`/`.key`)**, or **Windows Certificate Store thumbprint** (`Cert:\LocalMachine\My` / `Cert:\CurrentUser\My`):
+
+```yaml
+# Example: PFX/P12 wildcard cert in deskci.config.yml
+tls:
+  pfxFile: certs/wildcard.pfx
+  pfxPassword: "<password>"   # or omit and set DESKCI_TLS_PFX_PASSWORD
+
+server:
+  listen: 0.0.0.0:5050
+  publicUrl: https://vm114.corp.local:5050
+```
+
+```powershell
+# CLI examples:
+# 1. PFX / P12 (or pass a .pfx directly to --tls-cert without --tls-key)
+deskci.exe server --listen 0.0.0.0:5050 --public-url https://vm114.corp.local:5050 --tls-pfx C:\certs\wildcard.pfx --tls-pfx-password "<password>"
+
+# 2. PEM certificate + private key
+deskci.exe server --listen 0.0.0.0:5050 --public-url https://vm114.corp.local:5050 --tls-cert C:\certs\fullchain.pem --tls-key C:\certs\privkey.pem
+
+# 3. Windows Certificate Store thumbprint (exported in-memory only; never written to disk)
+deskci.exe server --listen 0.0.0.0:5050 --public-url https://vm114.corp.local:5050 --tls-thumbprint AB12CD34EF56...
+```
+When TLS is enabled, `serverURL` automatically defaults to `https://` unless `--public-url` / `publicUrl` is explicitly set. Section-level `tls:` overrides top-level `tls:`, and explicit CLI flags override both.

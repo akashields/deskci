@@ -21,6 +21,7 @@ const (
 type FileConfig struct {
 	StdoutLog string       `yaml:"stdoutLog"`
 	StderrLog string       `yaml:"stderrLog"`
+	TLS       TLSConfig    `yaml:"tls"`
 	Agent     AgentConfig  `yaml:"agent"`
 	Server    ServerConfig `yaml:"server"`
 	Up        UpConfig     `yaml:"up"`
@@ -28,6 +29,15 @@ type FileConfig struct {
 
 	SourceDir  string `yaml:"-"`
 	SourcePath string `yaml:"-"`
+}
+
+// TLSConfig configures optional HTTPS termination (PEM, PFX/P12, or Windows cert thumbprint).
+type TLSConfig struct {
+	CertFile    string `yaml:"certFile"`
+	KeyFile     string `yaml:"keyFile"`
+	PFXFile     string `yaml:"pfxFile"`
+	PFXPassword string `yaml:"pfxPassword"`
+	Thumbprint  string `yaml:"thumbprint"`
 }
 
 type AgentConfig struct {
@@ -45,13 +55,14 @@ type AgentConfig struct {
 }
 
 type ServerConfig struct {
-	Listen       string `yaml:"listen"`
-	PublicURL    string `yaml:"publicUrl"`
-	DataDir      string `yaml:"dataDir"`
-	PipelinesDir string `yaml:"pipelinesDir"`
-	Workspace    string `yaml:"workspace"`
-	WorkspaceDir string `yaml:"workspaceDir"` // Alias for workspace
-	File         string `yaml:"file"`
+	Listen       string    `yaml:"listen"`
+	PublicURL    string    `yaml:"publicUrl"`
+	DataDir      string    `yaml:"dataDir"`
+	PipelinesDir string    `yaml:"pipelinesDir"`
+	Workspace    string    `yaml:"workspace"`
+	WorkspaceDir string    `yaml:"workspaceDir"` // Alias for workspace
+	File         string    `yaml:"file"`
+	TLS          TLSConfig `yaml:"tls"`
 }
 
 func (c ServerConfig) EffectiveWorkspace() string {
@@ -62,21 +73,22 @@ func (c ServerConfig) EffectiveWorkspace() string {
 }
 
 type UpConfig struct {
-	Listen       string   `yaml:"listen"`
-	PublicURL    string   `yaml:"publicUrl"`
-	DataDir      string   `yaml:"dataDir"`
-	PipelinesDir string   `yaml:"pipelinesDir"`
-	Workspace    string   `yaml:"workspace"`
-	WorkspaceDir string   `yaml:"workspaceDir"` // Alias for workspace
-	File         string   `yaml:"file"`
-	Workers      *int     `yaml:"workers"`
-	Tags         []string `yaml:"tags"`
-	Open         *bool    `yaml:"open"`
-	Run          *bool    `yaml:"run"`
-	WSLDistro    string   `yaml:"wslDistro"`
-	WSLSlots     *int     `yaml:"wslSlots"`
-	WSLBinary    string   `yaml:"wslBinary"`
-	WSLPathMaps  []string `yaml:"wslPathMaps"`
+	Listen       string    `yaml:"listen"`
+	PublicURL    string    `yaml:"publicUrl"`
+	DataDir      string    `yaml:"dataDir"`
+	PipelinesDir string    `yaml:"pipelinesDir"`
+	Workspace    string    `yaml:"workspace"`
+	WorkspaceDir string    `yaml:"workspaceDir"` // Alias for workspace
+	File         string    `yaml:"file"`
+	Workers      *int      `yaml:"workers"`
+	Tags         []string  `yaml:"tags"`
+	Open         *bool     `yaml:"open"`
+	Run          *bool     `yaml:"run"`
+	WSLDistro    string    `yaml:"wslDistro"`
+	WSLSlots     *int      `yaml:"wslSlots"`
+	WSLBinary    string    `yaml:"wslBinary"`
+	WSLPathMaps  []string  `yaml:"wslPathMaps"`
+	TLS          TLSConfig `yaml:"tls"`
 }
 
 func (c UpConfig) EffectiveWorkspace() string {
@@ -87,8 +99,9 @@ func (c UpConfig) EffectiveWorkspace() string {
 }
 
 type BrokerConfig struct {
-	Listen string `yaml:"listen"`
-	Token  string `yaml:"token"`
+	Listen string    `yaml:"listen"`
+	Token  string    `yaml:"token"`
+	TLS    TLSConfig `yaml:"tls"`
 }
 
 // LoadFromWorkingDir looks for deskci.config.yml (or deskci.config.yaml) in the current

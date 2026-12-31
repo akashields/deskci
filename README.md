@@ -8,7 +8,7 @@ Designed for large multi-solution .NET + Cake codebases (TFVC or Git), DeskCI de
 
 ## Key Capabilities
 
-- **Single Xcopy Binary (`~12 MB`)**: Embeds the orchestrator, worker agent, pure-Go SQLite database, React Web UI, JSON Schema, YAML documentation portal, and Streamable HTTP MCP server—zero Node.js, IIS, or external database required at runtime.
+- **Single Xcopy Binary (`~12 MB`)**: Embeds the orchestrator, worker agent, pure-Go SQLite database, React Web UI, JSON Schema, YAML documentation portal, optional pure-Go HTTPS/TLS (PFX/P12, PEM, or Windows Certificate Store thumbprint), and Streamable HTTP MCP server—zero Node.js, IIS, or external database required at runtime.
 - **Centralized Multi-Pipeline Registry (`~/.deskci`)**: Keep local build configurations out of TFVC/Git until you want them there. Register multiple pipelines across branches (`Suite - Dev`, `Suite - Main`, `Suite - Hotfix 27.1`) and separate repositories, each with its own managed YAML folder (`~/.deskci/pipelines/<slug>/`), editable **Source Workspace Folder**, **Variable Overrides** (`Major`, `Minor`), and one-click **Clone Pipeline** as branches drift over time.
 - **Azure DevOps–Style YAML (`deskci.yml`)**: `stages` → `jobs` → `steps`, stage- and job-level `dependsOn`, modular `include:` files, reusable `template:` + `matrix:` expansion, typed `parameters`, `variables`, `condition`, and agent `demands`.
 - **Built-In Build Versioning & `.nupkg` Dogfooding**: `$(Major).$(Minor).$(Date:yyyyMMdd)$(Rev:r)` with persistent SQLite daily revision rollover + zero-copy local / HTTP remote artifact store.

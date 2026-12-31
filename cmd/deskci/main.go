@@ -27,6 +27,7 @@ import (
 	"github.com/akashields/deskci/internal/scheduler"
 	"github.com/akashields/deskci/internal/server"
 	"github.com/akashields/deskci/internal/store"
+	"github.com/akashields/deskci/internal/tlscfg"
 	"github.com/spf13/cobra"
 )
 
@@ -61,6 +62,7 @@ func newUpCmd() *cobra.Command {
 	var workers, wslSlots int
 	var tags, wslPathMaps []string
 	var openBrowser, autoRun bool
+	var tlsOpts tlscfg.Options
 
 	cmd := &cobra.Command{
 		Use:   "up",
@@ -74,7 +76,13 @@ func newUpCmd() *cobra.Command {
 			var cfgHasPaths bool
 			if fileCfg != nil {
 				cfgHasPaths = applyUpConfig(cmd, fileCfg, &file, &pipelinesDir, &workspace, &dataDir, &listen, &publicURL, &workers, &tags, &openBrowser, &autoRun, &wslDistro, &wslSlots, &wslBinary, &wslPathMaps)
+				applyTLSConfig(cmd, fileCfg.SourceDir, fileCfg.TLS, fileCfg.Up.TLS, &tlsOpts)
 				log.Printf("Loaded config from %s", fileCfg.SourcePath)
+			}
+			applyTLSPasswordEnv(cmd, &tlsOpts)
+			tlsConfig, err := tlsOpts.Load()
+			if err != nil {
+				return fmt.Errorf("tls config: %w", err)
 			}
 			if dataDir == "" {
 				dataDir = defaultDeskCIHome()
@@ -91,10 +99,7 @@ func newUpCmd() *cobra.Command {
 			}
 			file, pipelinesDir, workspace = initStartupPaths(cmd, st, dataDir, file, pipelinesDir, workspace, cfgHasPaths)
 
-			serverURL := "http://" + normalizeClientHost(listen)
-			if strings.TrimSpace(publicURL) != "" {
-				serverURL = strings.TrimRight(strings.TrimSpace(publicURL), "/")
-			}
+			serverURL := buildServerURL(listen, publicURL, tlsConfig != nil)
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
 			if pipelinesDir != "" || file != "" || workspace != "" {
 				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
@@ -111,8 +116,8 @@ func newUpCmd() *cobra.Command {
 			defer stop()
 
 			go func() {
-				log.Printf("DeskCI UI & API listening on %s (pipelines: %s | workspace: %s)", serverURL, eng.DefaultPipelinesDir(), eng.DefaultWorkspaceDir())
-				if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("DeskCI UI & API listening on %s (tls=%v | pipelines: %s | workspace: %s)", serverURL, tlsConfig != nil, eng.DefaultPipelinesDir(), eng.DefaultWorkspaceDir())
+				if err := tlscfg.ServeHTTP(httpSrv, tlsConfig); err != nil && err != http.ErrServerClosed {
 					log.Fatalf("server error: %v", err)
 				}
 			}()
@@ -167,11 +172,13 @@ func newUpCmd() *cobra.Command {
 	cmd.Flags().IntVar(&wslSlots, "wsl-slots", 2, "Concurrent job slots for the auto-started WSL agent")
 	cmd.Flags().StringVar(&wslBinary, "wsl-binary", "", "Optional path to deskci-linux-amd64 (defaults to sibling of deskci.exe)")
 	cmd.Flags().StringSliceVar(&wslPathMaps, "wsl-path-map", nil, "Path maps for the auto-started WSL agent (default auto-maps C:\\=/mnt/c/)")
+	addTLSFlags(cmd, &tlsOpts)
 	return cmd
 }
 
 func newServerCmd() *cobra.Command {
 	var file, pipelinesDir, workspace, dataDir, listen, publicURL string
+	var tlsOpts tlscfg.Options
 
 	cmd := &cobra.Command{
 		Use:   "server",
@@ -185,7 +192,13 @@ func newServerCmd() *cobra.Command {
 			var cfgHasPaths bool
 			if fileCfg != nil {
 				cfgHasPaths = applyServerConfig(cmd, fileCfg, &file, &pipelinesDir, &workspace, &dataDir, &listen, &publicURL)
+				applyTLSConfig(cmd, fileCfg.SourceDir, fileCfg.TLS, fileCfg.Server.TLS, &tlsOpts)
 				log.Printf("Loaded config from %s", fileCfg.SourcePath)
+			}
+			applyTLSPasswordEnv(cmd, &tlsOpts)
+			tlsConfig, err := tlsOpts.Load()
+			if err != nil {
+				return fmt.Errorf("tls config: %w", err)
 			}
 			if dataDir == "" {
 				dataDir = defaultDeskCIHome()
@@ -202,10 +215,7 @@ func newServerCmd() *cobra.Command {
 			}
 			file, pipelinesDir, workspace = initStartupPaths(cmd, st, dataDir, file, pipelinesDir, workspace, cfgHasPaths)
 
-			serverURL := "http://" + normalizeClientHost(listen)
-			if strings.TrimSpace(publicURL) != "" {
-				serverURL = strings.TrimRight(strings.TrimSpace(publicURL), "/")
-			}
+			serverURL := buildServerURL(listen, publicURL, tlsConfig != nil)
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
 			if pipelinesDir != "" || file != "" || workspace != "" {
 				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
@@ -218,8 +228,8 @@ func newServerCmd() *cobra.Command {
 			defer stop()
 
 			go func() {
-				log.Printf("DeskCI server listening on %s (Web UI: %s | pipelines: %s | workspace: %s)", listen, serverURL, eng.DefaultPipelinesDir(), eng.DefaultWorkspaceDir())
-				if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				log.Printf("DeskCI server listening on %s (tls=%v | Web UI: %s | pipelines: %s | workspace: %s)", listen, tlsConfig != nil, serverURL, eng.DefaultPipelinesDir(), eng.DefaultWorkspaceDir())
+				if err := tlscfg.ServeHTTP(httpSrv, tlsConfig); err != nil && err != http.ErrServerClosed {
 					log.Fatalf("server error: %v", err)
 				}
 			}()
@@ -237,6 +247,7 @@ func newServerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&dataDir, "data", "", "Data directory for SQLite DB & logs")
 	cmd.Flags().StringVar(&listen, "listen", "0.0.0.0:5050", "HTTP listen address")
 	cmd.Flags().StringVar(&publicURL, "public-url", "", "External/routable base URL advertised to remote agents and broker leases (e.g. http://vm114.corp.local:5050)")
+	addTLSFlags(cmd, &tlsOpts)
 	return cmd
 }
 
@@ -431,6 +442,7 @@ func newBrokerCmd() *cobra.Command {
 	var k8sEnabled bool
 	var k8sNamespace, k8sLinuxInit, k8sWinInit, k8sLinuxImg, k8sWinImg, k8sPullSecret string
 	var k8sMaxJobs, k8sTTL int
+	var tlsOpts tlscfg.Options
 
 	cmd := &cobra.Command{
 		Use:   "broker",
@@ -448,7 +460,13 @@ func newBrokerCmd() *cobra.Command {
 				if !cmd.Flags().Changed("token") && fileCfg.Broker.Token != "" {
 					token = fileCfg.Broker.Token
 				}
+				applyTLSConfig(cmd, fileCfg.SourceDir, fileCfg.TLS, fileCfg.Broker.TLS, &tlsOpts)
 				log.Printf("Loaded config from %s", fileCfg.SourcePath)
+			}
+			applyTLSPasswordEnv(cmd, &tlsOpts)
+			tlsConfig, err := tlsOpts.Load()
+			if err != nil {
+				return fmt.Errorf("tls config: %w", err)
 			}
 			if token == "" && !cmd.Flags().Changed("token") {
 				token = os.Getenv("DESKCI_BROKER_TOKEN")
@@ -495,8 +513,13 @@ func newBrokerCmd() *cobra.Command {
 				log.Printf("DeskCI Kubernetes Job spawner enabled (ns=%s maxJobs=%d linuxInit=%s winInit=%s)",
 					k8sNamespace, k8sMaxJobs, k8sLinuxInit, k8sWinInit)
 			}
-			log.Printf("DeskCI Pool Broker listening on http://%s (auth=%v k8s=%v)", listen, strings.TrimSpace(token) != "", k8sEnabled)
-			return http.ListenAndServe(listen, srv.Handler())
+			scheme := "http"
+			if tlsConfig != nil {
+				scheme = "https"
+			}
+			log.Printf("DeskCI Pool Broker listening on %s://%s (tls=%v auth=%v k8s=%v)", scheme, listen, tlsConfig != nil, strings.TrimSpace(token) != "", k8sEnabled)
+			brokerSrv := &http.Server{Addr: listen, Handler: srv.Handler()}
+			return tlscfg.ServeHTTP(brokerSrv, tlsConfig)
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", "0.0.0.0:5060", "HTTP listen address")
@@ -510,6 +533,7 @@ func newBrokerCmd() *cobra.Command {
 	cmd.Flags().StringVar(&k8sPullSecret, "k8s-image-pull-secret", "", "Optional imagePullSecret name for ACR/private registries (env: DESKCI_K8S_IMAGE_PULL_SECRET)")
 	cmd.Flags().IntVar(&k8sMaxJobs, "k8s-max-jobs", 10, "Max concurrent Kubernetes Jobs spawned by this broker")
 	cmd.Flags().IntVar(&k8sTTL, "k8s-ttl-seconds", 120, "ttlSecondsAfterFinished for completed Kubernetes Jobs")
+	addTLSFlags(cmd, &tlsOpts)
 	return cmd
 }
 
@@ -980,6 +1004,55 @@ func normalizeClientHost(listen string) string {
 		return "127.0.0.1" + listen
 	}
 	return listen
+}
+
+func buildServerURL(listen, publicURL string, useTLS bool) string {
+	if strings.TrimSpace(publicURL) != "" {
+		return strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	}
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+	return scheme + "://" + normalizeClientHost(listen)
+}
+
+func addTLSFlags(cmd *cobra.Command, opts *tlscfg.Options) {
+	cmd.Flags().StringVar(&opts.CertFile, "tls-cert", "", "Path to TLS certificate (PEM .crt/.pem, or .pfx/.p12 when --tls-key is omitted)")
+	cmd.Flags().StringVar(&opts.KeyFile, "tls-key", "", "Path to TLS private key (PEM .key)")
+	cmd.Flags().StringVar(&opts.PFXFile, "tls-pfx", "", "Path to TLS PKCS#12 file (.pfx/.p12)")
+	cmd.Flags().StringVar(&opts.PFXPassword, "tls-pfx-password", "", "Password for PFX/P12 file (fallback env: DESKCI_TLS_PFX_PASSWORD)")
+	cmd.Flags().StringVar(&opts.Thumbprint, "tls-thumbprint", "", "Windows Certificate Store SHA-1 thumbprint (LocalMachine\\My or CurrentUser\\My)")
+}
+
+// applyTLSConfig merges top-level tls: with section-level tls: (section wins over top-level,
+// and explicit CLI flags win over both).
+func applyTLSConfig(cmd *cobra.Command, baseDir string, globalTLS, sectionTLS config.TLSConfig, opts *tlscfg.Options) {
+	merge := func(src config.TLSConfig) {
+		if !cmd.Flags().Changed("tls-cert") && src.CertFile != "" {
+			opts.CertFile = config.ResolvePath(baseDir, src.CertFile)
+		}
+		if !cmd.Flags().Changed("tls-key") && src.KeyFile != "" {
+			opts.KeyFile = config.ResolvePath(baseDir, src.KeyFile)
+		}
+		if !cmd.Flags().Changed("tls-pfx") && src.PFXFile != "" {
+			opts.PFXFile = config.ResolvePath(baseDir, src.PFXFile)
+		}
+		if !cmd.Flags().Changed("tls-pfx-password") && src.PFXPassword != "" {
+			opts.PFXPassword = src.PFXPassword
+		}
+		if !cmd.Flags().Changed("tls-thumbprint") && src.Thumbprint != "" {
+			opts.Thumbprint = src.Thumbprint
+		}
+	}
+	merge(globalTLS)
+	merge(sectionTLS)
+}
+
+func applyTLSPasswordEnv(cmd *cobra.Command, opts *tlscfg.Options) {
+	if opts.PFXPassword == "" && !cmd.Flags().Changed("tls-pfx-password") {
+		opts.PFXPassword = os.Getenv("DESKCI_TLS_PFX_PASSWORD")
+	}
 }
 
 func openURL(u string) {
