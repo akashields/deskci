@@ -14,13 +14,16 @@ Designed for large multi-solution .NET + Cake codebases (TFVC or Git), DeskCI de
 - **Built-In Build Versioning & `.nupkg` Dogfooding**: `$(Major).$(Minor).$(Date:yyyyMMdd)$(Rev:r)` with persistent SQLite daily revision rollover + zero-copy local / HTTP remote artifact store.
 - **Collision-Free Local Parallelism**: Named resource `locks:` serialize jobs that share `.csproj`/`.vbproj` files across multiple `.sln` files without sacrificing parallelism elsewhere.
 - **Process-Tree Isolation**: Windows Job Objects and POSIX process groups cleanly terminate `dotnet`, `MSBuild`, `VBCSCompiler`, and `cake` child process trees on cancellation or timeout.
-- **6-Tab Web UI**:
-  - **Pipelines**: Interactive DAG graph with status filters, Agent-slot Gantt timeline with **critical-path highlighting**, live ANSI log drawer with `##vso[...]` & MSBuild error extraction, scoped `--target` / `--from` runs, and one-click **Retry Failed & Downstream**.
-  - **Editor**: Workspace YAML file switcher, comment-preserving **Matrix Table** spreadsheet editor, Azure DevOps–style **Step & Block Assistant**, **Save & Commit** prompt, and **Live DAG Preview** of unsaved drafts.
-  - **History**: Built-in Git revision timeline (`~/.deskci/.git`) filtered per pipeline or across all pipelines, unified `+`/`-` YAML diff viewer, and safe forward-commit **Restore to Snapshot** & **Undo Commit** (supports system `git` or a portable `git.exe` path).
-  - **Agents & Locks**: Real-time connected agent capabilities/tags, slot utilization, Drain/Resume controls, and active lock holders.
+- **6-Tab Web UI (with Draggable Split Panes & Top-Left Version Badge)**:
+  - **Pipelines**: Interactive DAG graph with **`By Stage` | `By Dependency`** toggle and status filters, Agent-slot Gantt timeline with **critical-path highlighting**, scrollable ANSI log drawer with `##vso[...]` & MSBuild error extraction, scoped `--target` / `--from` runs, **Delete** completed builds (`DELETE /api/runs/{id}`), **Retry Failed & Downstream**, **mid-run `Retry Job`**, and **step-level `Retry from step N`** (keeping the same `buildNumber`).
+  - **Editor**: **CodeMirror 6** YAML editor (collapsible fold gutters, GitHub-Dark syntax highlighting, `Ctrl+F` search), **Outline** visual tree with **drag-and-drop reordering** and inline `Settings` / `Insert above` / `Insert below` / `+ New step` / `+ New job` links, comment-preserving **Matrix Table** spreadsheet editor, two-way **YAML Assistant** (`.sln`/`.slnx` Wizard, `dotnet`, `MSBuild`, `devenv`, Cake v6, Docker/Helm/kubectl, full Job/Stage forms), **Save & Commit** prompt, and **Live DAG Preview** (clicking any node — including `matrix:` rows — auto-switches to its defining file and highlights it).
+  - **History**: Built-in Git revision timeline (`~/.deskci/.git`, or directly inside your custom **Central Pipelines Storage Root** when moved outside `~/.deskci`) filtered per pipeline or across all pipelines, unified `+`/`-` YAML diff viewer, and safe forward-commit **Restore to Snapshot** & **Undo Commit**.
+  - **Agents & Locks**: Real-time connected agent capabilities/tags, slot utilization, Drain/Resume controls, active lock holders, and the **Shared Worker Pool (`deskci broker`)** view with **Pause 1h / Resume** controls.
   - **Docs**: Built-in searchable YAML syntax & multi-pipeline guide (also served as plain Markdown at `/llms.txt` and `/api/docs/markdown`).
-  - **Settings**: Live configuration editor (including portable **Git Executable Path**) with validation feedback and saved-override reset.
+  - **Settings**: Live configuration editor with native OS **Browse** pickers for paths & executables (`git.exe`, `devenv.exe`, `MSBuild.exe`, `docker`, `helm`, `kubectl`, **Broker URL / Token**), validation feedback, and saved-override reset.
+- **Standard Artifact Folders & Auto Local/Remote Transfer**: Pre-configured `$(DeskCI.PackagesDir)` (`nupkg`), `$(DeskCI.PublishDir)` (`publish`), and `$(DeskCI.ContentDir)` (`content`) subfolders, recursive directory `publish:` / `download:`, and automatic zero-copy local vs. HTTP remote transfer.
+- **Job-Level Remote Source Modes (`sources:` & `syncPaths:`)**: Choose `local` (default — same-host agents only), `pre-synced` (checkout/`--path-map`), or `sync` (automatic `sources.zip` transfer & temp-dir cleanup).
+- **Shared Worker Pool Broker (`deskci broker`)**: Run the same zero-CGO binary as a lightweight registration/mediation service (AKS Dockerfile at [deploy/broker/Dockerfile](deploy/broker/Dockerfile)) so teams can share idle dev workstation slots with CPU/RAM guardrails, instant **Pause / Evict** (`deskci agent pause|resume|evict|status`), and automatic re-queue on eviction.
 - **Built-In MCP Server (`POST /mcp`) & `.NET`/Cake Scanner**: Connect Claude, Cursor, VS Code Copilot, or Antigravity straight to `http://127.0.0.1:5050/mcp` (no separate process!) to scan `.sln`/`.slnx`/`.csproj`/`.vbproj`/`.btproj`/`*.cake` files, detect shared-project lock candidates, and author/validate pipelines automatically.
 - **Sideloadable VS Code Extension (`vscode-deskci/`)**: Bundled schema autocomplete, hover docs, snippets, and commands (`.\vscode-deskci\install.ps1`).
 
@@ -57,6 +60,18 @@ By default, DeskCI stores its database, logs, and managed pipeline configuration
 # Join additional agents (same box, WSL, or another machine on LAN)
 .\dist\deskci.exe agent run --server http://127.0.0.1:5050 --name win-worker-2 --slots 2 --tags dotnet10,vs2022
 ./deskci-linux-amd64 agent run --server http://<win-host>:5050 --name wsl-worker --slots 2 --path-map "C:\TFS=/mnt/c/TFS"
+
+# Run the lightweight Shared Worker Pool Broker (AKS / Docker via deploy/broker/Dockerfile)
+.\dist\deskci.exe broker --listen 0.0.0.0:5060 --token <shared-secret>
+
+# Register a dev workstation's shared worker with CPU/RAM guardrails
+.\dist\deskci.exe agent run --broker http://deskci-broker.internal:5060 --token <shared-secret> --slots 2 --max-cpu 70 --min-free-ram-mb 2048
+
+# Pause / Resume / Evict borrowed jobs on the host machine
+.\dist\deskci.exe agent pause --minutes 60
+.\dist\deskci.exe agent resume
+.\dist\deskci.exe agent evict
+.\dist\deskci.exe agent status
 
 # Trigger targeted builds from CLI
 .\dist\deskci.exe run --target App_BillingWeb

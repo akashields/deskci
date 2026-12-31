@@ -52,7 +52,7 @@ C:\Users\<you>\.deskci\
 ```
 
 ### Built-In Git Revision History & Safe Revert
-DeskCI automatically maintains a local Git repository inside `~/.deskci` (using `git` from `PATH`, or a portable `git.exe` path configured under **Settings → Git Executable Path** / `DESKCI_GIT_EXE`):
+DeskCI automatically maintains a local Git repository inside `~/.deskci` (or directly inside your custom **Central Pipelines Storage Root** if you move `pipelinesRoot` outside `~/.deskci` — in that case, the default `~/.deskci/.git` is not used at all), using `git` from `PATH` or a portable `git.exe` path configured under **Settings → Git Executable Path** / `DESKCI_GIT_EXE`:
 - **Save & Commit:** Saving in the **Editor** prompts for a commit message (pre-filled with a smart default—just press `Enter`). Pipeline **Create**, **Clone**, and **MCP writes** (`deskci_write_pipeline_file`) also auto-commit.
 - **Pipeline-Scoped History & Diffs:** Open the **History** tab to filter commits by the **Current** pipeline (`pipelines/<slug>/`) or **All** pipelines and view colorized `+`/`-` YAML diffs.
 - **Non-Destructive Revert:** Roll back safely via **Restore to This Snapshot** (restores the pipeline folder to an earlier commit) or **Undo This Commit** (`git revert`)—both create a **new forward commit** so history is never lost.
@@ -235,11 +235,14 @@ Runs Visual Studio `devenv.exe` / `devenv.com` for legacy `.NET Framework` solut
     out: artifacts/devenv.log          # Optional /Out <logFile>
 ```
 
-> **Editor Tip — Two-Way YAML Assistant & Outline View:**
-> - Switch the **Editor** toolbar to **`Outline`** to view every Stage → Job → Step as an indented visual tree with Azure DevOps-style inline links (**`Settings`**, **`Insert above`**, **`Insert below`**, **`+ New step`**, **`+ New job`**).
+> **Editor Tip — Two-Way YAML Assistant, CodeMirror 6 & Outline View:**
+> - **CodeMirror 6 YAML editor**: Includes collapsible fold gutters (`▾`/`▸`) on every stage/job/step/block, GitHub-Dark syntax highlighting, `Ctrl+F` search, undo/redo, and CRLF-normalized offsets.
+> - **Live DAG Preview jump**: Clicking any job node (including `matrix:`-generated nodes!) automatically switches to the defining YAML file and scrolls/highlights that exact job block or matrix row.
+> - **Outline mode**: Switch the **Editor** toolbar to **`Outline`** to view every Stage → Job → Step as an indented visual tree with **drag-and-drop grab handles** (moving a stage or job moves all children verbatim) and Azure DevOps-style inline links (**`Settings`**, **`Insert above`**, **`Insert below`**, **`+ New step`**, **`+ New job`**).
+> - **Resizable panes**: Drag any divider in **Editor** or **Pipelines** (widths persist in `localStorage`; double-click to reset).
 > - In **`YAML`** mode, the slim **action bar** above the editor tracks whichever Stage, Job, or Step your cursor is inside and offers those same links. Clicking **`Settings`** highlights the entire block and opens it pre-filled in the **YAML Assistant** (editing a Job or Stage header preserves its nested `steps:`/`jobs:` verbatim).
 > - Use the **`.sln Wizard`** tab in the Assistant to pick a `.sln`/`.slnx` file with the native **Browse** dialog and generate chained `restore` → `build` → `test` → `publish` steps for `dotnet`, `MSBuild`, or `devenv`.
-> - The **`Job`** and **`Stage`** tabs expose every supported parameter (`dependsOn`, `locks`, `demands`, `inputs`, `workingDirectory`, `condition`, `timeoutMinutes`, `continueOnError`, `variables`), and step tabs include a collapsible **Common Step Parameters** section.
+> - The **`Job`** and **`Stage`** tabs expose every supported parameter (`dependsOn`, `locks`, `demands`, `sources`, `syncPaths`, `inputs`, `workingDirectory`, `condition`, `timeoutMinutes`, `continueOnError`, `variables`), and step tabs include a collapsible **Common Step Parameters** section.
 
 ### Docker Step (`docker`) — Optional Direct WSL Execution
 Build Linux container images using local Docker Desktop **or** directly inside WSL2 (`wslDistro:`) without manually starting a separate WSL agent. DeskCI automatically converts Windows paths (`C:\TFS\...` → `/mnt/c/TFS/...`) when `wslDistro` is set. Configure an explicit `docker.exe` path in **Settings → Containers & Kubernetes Tools** if not on `PATH`.
@@ -408,6 +411,46 @@ On a **cache hit** (found in SQLite `job_cache`):
 
 ---
 
+## 5c. Remote Sources (`sources:` & `syncPaths:`), Standard Artifact Folders & Auto Local/Remote Transfer (`v0.3.10`–`v0.3.11`)
+
+### Standard Nested Artifact Folders
+Keep `artifactsDir` as the root (default: `artifacts`, relative to `workspaceDir`). DeskCI automatically provides three standard nested folder variables (each overridable in `variables:` or step `path:`):
+| Variable | Default Path | Typical Contents |
+| :--- | :--- | :--- |
+| `$(DeskCI.ArtifactsDir)` | `<workspaceDir>/artifacts` | Artifacts root (`$(System.ArtifactsDirectory)` alias) |
+| `$(DeskCI.PackagesDir)` | `<artifactsDir>/nupkg` | Internal `.nupkg` packages for build-to-build consumption |
+| `$(DeskCI.PublishDir)` | `<artifactsDir>/publish` | Published applications (`dotnet publish -o`) |
+| `$(DeskCI.ContentDir)` | `<artifactsDir>/content` | Grouped Query XML, configs, misc deployment content |
+
+### Recursive & Automatic Local vs. Remote `publish:` / `download:`
+- **Directory publishing:** Pointing `publish:` at a folder (e.g. `path: "$(DeskCI.PublishDir)/MyApi"`) recursively uploads every file preserving relative subpaths — no manual zipping required.
+- **Zero-config local vs. remote handling:**
+  - When **all** online agents are on the same host as the orchestrator (and `name:` is `default` or `nupkg`), `publish:` / `download:` use a **zero-copy** fast path on disk.
+  - Whenever **any** online agent is on a remote host (or uses `--path-map`), or when `name:` is a custom artifact name (e.g. `query-xml`, `billing-app`), `publish:` **always uploads** over HTTP (`PUT /api/runs/{id}/artifacts/{name}/{relPath}`) and `download:` **always pulls** over HTTP recreating the exact directory tree.
+
+### Job-Level `sources:` Mode (`local` | `pre-synced` | `sync`)
+Controls whether a job may run on remote agents and whether source files are transferred automatically:
+```yaml
+- job: Build_MyApi
+  sources: sync                  # local (default) | pre-synced | sync
+  syncPaths:                     # Optional relative folders/globs (blank = whole workspace)
+    - "src/MyApi/**"
+    - "Directory.Build.props"
+    - "nuget.config"
+  steps:
+    - name: Publish API
+      pwsh: dotnet publish src/MyApi/MyApi.csproj -c Release -o "$(DeskCI.PublishDir)/MyApi"
+    - name: Publish Artifact
+      publish:
+        name: myapi
+        path: "$(DeskCI.PublishDir)/MyApi"
+```
+- **`local` (default):** Schedules **only** on agents sharing the orchestrator's hostname (multiple agents on the same machine all match). Prevents accidentally dispatching jobs to remote machines that don't have the source tree.
+- **`pre-synced`:** Allows any matching agent (local or remote); assumes the workspace already exists on the remote via its own checkout, SMB share, or `--path-map`.
+- **`sync`:** Allows any matching agent. On a remote host, the agent downloads and extracts **`GET /api/runs/{id}/jobs/{jobId}/sources.zip`** (skipping `bin/`, `obj/`, `.git/`, `.deskci/`, `node_modules/`, `artifacts/`, `packages/`) into an ephemeral temp workspace (`<temp>/deskci-src/<runId>-<jobId>/`) and **auto-cleans** it on completion.
+
+---
+
 ## 6. Scaling to 70+ Apps: `include:`, `template:`, & `matrix:`
 
 Avoid copy-pasting 70 verbose job blocks. Split layers into modular files (`include:`) and define each layer with a reusable template + compact `matrix:` table (editable as a spreadsheet in the Web UI **Editor → Matrix Table** mode).
@@ -567,6 +610,11 @@ Global settings (such as **Central Pipelines Storage Root** under `~/.deskci/pip
 
 Completed, failed, or cancelled build runs can be removed from the UI via the **Delete** button in the run header (or `DELETE /api/runs/{id}`), which deletes the SQLite records along with `<dataDir>/logs/<runId>` and `<dataDir>/artifacts/<runId>`. Active `running` builds must be cancelled first.
 
+### Mid-Run Retry & Step-Level Resume (`v0.3.10`)
+- **Retry Failed & Downstream** (`POST /api/runs/{id}/retry`): Re-runs all failed/cancelled jobs and their skipped downstream dependents after a run completes.
+- **Mid-run per-job Retry** (`POST /api/runs/{id}/jobs/{jobId}/retry`): Click **`Retry Job`** inside a failed job's **Log Viewer** to retry that job and immediately unblock its downstream dependents **even while other unrelated branches are still running** — keeping the **exact same `buildId` and `buildNumber`** and incrementing `attempt`.
+- **Step-level resume** (`{ "fromStep": N }`): Click **`Retry from step N`** on any failed/cancelled step header after step 1 to skip earlier `succeeded` steps (while preserving earlier `tool:` `PATH` entries) and resume directly at step `N`.
+
 ---
 
 ## 10. Best Practices Checklist for Authoring .NET Pipelines
@@ -614,3 +662,61 @@ Point any HTTP-capable MCP client at your running DeskCI instance:
 | `deskci_trigger_run` | Triggers a full or targeted (`--target` / `--from`) build for `pipelineId` (or the active pipeline). |
 | `deskci://docs/yaml-reference` | MCP Resource serving the live Markdown syntax reference. |
 | `deskci://schema` | MCP Resource serving the live JSON Schema. |
+
+---
+
+## 12. Shared Worker Pool Broker (`deskci broker`) & Host Guardrails (`v0.4.0`)
+
+DeskCI lets a team share idle developer workstation capacity through a **lightweight registration/mediation broker** built into the **same zero-CGO `deskci` binary** — each developer still runs their own local orchestrator and UI.
+
+### Architecture (Hybrid Broker → Direct Worker Connection)
+1. Volunteer developer machines run a background agent registered with **`deskci broker`** (e.g. a tiny AKS container using [deploy/broker/Dockerfile](../deploy/broker/Dockerfile)).
+2. The broker tracks each worker's `capabilities`, `slots`, `busySlots`, `paused` / `pausedUntil`, and guardrail thresholds (`maxCpu`, `minFreeRamMB`).
+3. When a developer's local orchestrator requests a lease (`POST /api/broker/lease`), the broker picks an eligible, unpaused, idle worker and sends it a **`ConnectDirective`** telling it to dial out **directly** to the requesting developer's orchestrator.
+4. Once connected, **`sources.zip`, HTTP artifacts, logs, and job completion flow directly** between the orchestrator and worker (zero build traffic passes through the broker).
+
+### Deploying the Broker (AKS / Docker)
+```powershell
+# Cross-compile Linux binary (already included in GitHub Releases as deskci-linux-amd64)
+.\build.ps1 -SkipUI -SkipTests -CrossCompile
+
+# Build tiny Alpine container image from deploy/broker/Dockerfile
+docker build -f deploy/broker/Dockerfile -t myacr.azurecr.io/deskci-broker:v0.4.0 dist/
+
+# Or run standalone
+deskci broker --listen 0.0.0.0:5060 --token <shared-secret>
+```
+
+### Registering a Shared Worker with Guardrails
+```powershell
+deskci agent run `
+  --broker http://deskci-broker.internal:5060 `
+  --token <shared-secret> `
+  --slots 2 `
+  --max-cpu 70 `
+  --min-free-ram-mb 2048 `
+  --control-listen 127.0.0.1:5077
+```
+- **Ephemeral workspace cleanup:** Borrowed `sources: sync` jobs execute in `<temp>/deskci-src/<runId>-<jobId>/` and automatically delete the folder when finished.
+- **Zero-CGO host control API (`127.0.0.1:5077`) & CLI** (ready for a future Windows-only tray helper without breaking Linux/WSL cross-compilation):
+  ```powershell
+  deskci agent status
+  deskci agent pause --minutes 60   # Broker stops sending new leases immediately
+  deskci agent resume
+  deskci agent evict                # Kills borrowed jobs right away; orchestrators auto-requeue!
+  ```
+- **Automatic eviction re-queue:** When a host developer evicts borrowed work, the worker reports `status: "evicted"` and the requesting orchestrator **automatically releases the slot/locks and re-queues the job** without failing the build.
+
+### Orchestrator UI & Settings Integration
+1. Set **Broker URL** (`DESKCI_BROKER_URL`) and **Broker Auth Token** (`DESKCI_BROKER_TOKEN`) under **Settings → Shared Worker Pool (Broker)**.
+2. Open the **Agents** tab to view the **Shared Worker Pool** section, live worker slots/tags, and **Pause 1h / Resume** controls right inside the same UI you use for local builds.
+
+### Broker HTTP Endpoints (Authenticated via `Authorization: Bearer <token>` or `?token=`)
+| Endpoint | Description |
+| :--- | :--- |
+| `GET /healthz` | Unauthenticated liveness probe for Kubernetes / AKS. |
+| `GET /api/broker/workers` | Lists all registered pool workers, slot usage, and pause state. |
+| `GET /api/broker/workers/{id}/ws` | Outbound WebSocket from a pool worker for heartbeats and `ConnectDirective`s. |
+| `POST /api/broker/workers/{id}/heartbeat` | HTTP heartbeat update (`busySlots`, `cpuPct`, `freeRamMB`, `paused`). |
+| `POST /api/broker/workers/{id}/pause` | Pauses (`{"paused": true, "durationMinutes": 60}`) or resumes (`{"paused": false}`) a worker. |
+| `POST /api/broker/lease` | Matches an eligible worker for `{ orchestratorUrl, runId, jobId, demands }` and sends a `ConnectDirective`. |
