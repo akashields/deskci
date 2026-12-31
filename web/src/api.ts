@@ -104,6 +104,8 @@ export const api = {
     targets?: string[];
     from?: string[];
     failFast?: boolean;
+    buildMode?: 'incremental' | 'clean' | 'resume';
+    cleanPackageCache?: boolean;
   }) =>
     jsonFetch<RunRecord>('/api/runs', {
       method: 'POST',

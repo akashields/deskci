@@ -355,6 +355,12 @@ func (s *Store) GetJobCache(cacheKey string) (outputs map[string]string, runID s
 	return outputs, runID, true
 }
 
+// ClearJobCache removes all saved content-hash input cache entries (explicit opt-in on clean builds).
+func (s *Store) ClearJobCache() error {
+	_, err := s.db.Exec(`DELETE FROM job_cache`)
+	return err
+}
+
 func (s *Store) SetJobCache(cacheKey, jobID, runID string, outputs map[string]string) error {
 	if cacheKey == "" {
 		return nil

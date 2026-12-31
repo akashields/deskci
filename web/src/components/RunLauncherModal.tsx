@@ -10,6 +10,8 @@ interface RunLauncherModalProps {
     targets: string[];
     from: string[];
     failFast: boolean;
+    buildMode: 'incremental' | 'clean';
+    cleanPackageCache: boolean;
   }) => Promise<void>;
 }
 
@@ -23,6 +25,8 @@ export const RunLauncherModal: React.FC<RunLauncherModalProps> = ({ meta, onClos
   const [targetsText, setTargetsText] = useState('');
   const [fromText, setFromText] = useState('');
   const [failFast, setFailFast] = useState(false);
+  const [buildMode, setBuildMode] = useState<'incremental' | 'clean'>('incremental');
+  const [cleanPackageCache, setCleanPackageCache] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -41,6 +45,8 @@ export const RunLauncherModal: React.FC<RunLauncherModalProps> = ({ meta, onClos
         targets: splitCSV(targetsText),
         from: splitCSV(fromText),
         failFast,
+        buildMode,
+        cleanPackageCache: buildMode === 'clean' && cleanPackageCache,
       });
       onClose();
     } catch (ex) {
@@ -104,6 +110,51 @@ export const RunLauncherModal: React.FC<RunLauncherModalProps> = ({ meta, onClos
               ))}
             </div>
           )}
+
+          <div className="form-section">
+            <div className="form-label-head">Build Mode</div>
+            <div className="mode-toggle" style={{ width: 'fit-content' }}>
+              <button
+                type="button"
+                className={`mode-btn ${buildMode === 'incremental' ? 'active' : ''}`}
+                onClick={() => {
+                  setBuildMode('incremental');
+                  setCleanPackageCache(false);
+                }}
+              >
+                Incremental
+              </button>
+              <button
+                type="button"
+                className={`mode-btn ${buildMode === 'clean' ? 'active' : ''}`}
+                onClick={() => setBuildMode('clean')}
+              >
+                Clean
+              </button>
+            </div>
+            {buildMode === 'clean' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                <span className="muted small">
+                  Removes <code>bin/</code>, <code>obj/</code>, <code>TestResults/</code>, generated{' '}
+                  <code>.nupkg</code>, and build artifacts before starting (keeps source &amp; VCS intact).
+                  Mutually exclusive with Resume.
+                </span>
+                <label className="checkbox-inline">
+                  <input
+                    type="checkbox"
+                    checked={cleanPackageCache}
+                    onChange={(e) => setCleanPackageCache(e.target.checked)}
+                  />
+                  Also clean package cache / local feed cache (expensive)
+                </label>
+              </div>
+            ) : (
+              <span className="muted small">
+                Preserves prior build outputs. To resume a failed run from a specific step, use{' '}
+                <strong>Retry from step N</strong> in the job&apos;s Log Viewer.
+              </span>
+            )}
+          </div>
 
           <div className="form-section">
             <div className="form-label-head">Scoped Execution (Optional)</div>

@@ -252,6 +252,8 @@ export default function App() {
     targets: string[];
     from: string[];
     failFast: boolean;
+    buildMode?: 'incremental' | 'clean' | 'resume';
+    cleanPackageCache?: boolean;
   }) => {
     const run = await api.startRun({
       pipelineId: activePipelineId || undefined,

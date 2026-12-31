@@ -71,9 +71,11 @@ type JobAssignment struct {
 	SyncPaths        []string            `json:"syncPaths,omitempty"`
 	Variables        map[string]string   `json:"variables"`
 	ToolPaths        []string            `json:"toolPaths,omitempty"`
-	TimeoutMinutes   int                 `json:"timeoutMinutes"`
-	StartStepIndex   int                 `json:"startStepIndex,omitempty"`
-	Steps            []pipeline.StepSpec `json:"steps"`
+	TimeoutMinutes    int                 `json:"timeoutMinutes"`
+	StartStepIndex    int                 `json:"startStepIndex,omitempty"`
+	BuildMode         string              `json:"buildMode,omitempty"` // incremental (default) | clean | resume
+	CleanPackageCache bool                `json:"cleanPackageCache,omitempty"`
+	Steps             []pipeline.StepSpec `json:"steps"`
 }
 
 type CancelJobPayload struct {

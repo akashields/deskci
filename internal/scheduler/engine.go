@@ -35,10 +35,12 @@ type StartRunRequest struct {
 	WorkspaceDir string            `json:"workspaceDir,omitempty"`
 	Params       map[string]any    `json:"params,omitempty"`
 	Variables    map[string]string `json:"variables,omitempty"`
-	Targets      []string          `json:"targets,omitempty"`
-	From         []string          `json:"from,omitempty"`
-	FailFast     bool              `json:"failFast,omitempty"`
-	NoCache      bool              `json:"noCache,omitempty"`
+	Targets           []string          `json:"targets,omitempty"`
+	From              []string          `json:"from,omitempty"`
+	FailFast          bool              `json:"failFast,omitempty"`
+	NoCache           bool              `json:"noCache,omitempty"`
+	BuildMode         string            `json:"buildMode,omitempty"`         // incremental (default) | clean | resume
+	CleanPackageCache bool              `json:"cleanPackageCache,omitempty"` // explicit opt-in for shared package caches
 }
 
 type LockSnapshot struct {
@@ -60,8 +62,10 @@ type activeRun struct {
 	jobs        map[string]*store.JobRunRecord
 	included    map[string]bool // jobs included by --target / --from
 	cacheKeys   map[string]string
-	startSteps  map[string]int // jobID -> StartStepIndex for step-level resume
-	noCache     bool
+	startSteps        map[string]int // jobID -> StartStepIndex for step-level resume
+	buildMode         string
+	cleanPackageCache bool
+	noCache           bool
 	cancelReq   bool
 	failFastHit bool
 }
@@ -577,13 +581,25 @@ func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 		jobMap[jr.JobID] = &jr
 	}
 
+	buildMode := strings.ToLower(strings.TrimSpace(req.BuildMode))
+	if buildMode == "" {
+		buildMode = "incremental"
+	}
+	if buildMode == "clean" && req.CleanPackageCache {
+		// Explicit opt-in only: wipe shared input cache table as well
+		_ = e.store.ClearJobCache()
+	}
+	noCache := req.NoCache || buildMode == "clean"
+
 	ar := &activeRun{
-		record:    runRec,
-		pipeline:  p,
-		jobs:      jobMap,
-		included:  included,
-		cacheKeys: make(map[string]string),
-		noCache:   req.NoCache,
+		record:            runRec,
+		pipeline:          p,
+		jobs:              jobMap,
+		included:          included,
+		cacheKeys:         make(map[string]string),
+		buildMode:         buildMode,
+		cleanPackageCache: req.CleanPackageCache,
+		noCache:           noCache,
 	}
 
 	e.mu.Lock()
@@ -704,6 +720,11 @@ func (e *Engine) RetryJob(runID, jobID string, fromStep int) (*store.RunRecord, 
 	}
 	if fromStep < 0 || fromStep >= len(target.Steps) {
 		fromStep = 0
+	}
+	if fromStep > 0 && strings.EqualFold(ar.buildMode, "clean") {
+		// Resume from step and Clean build mode are mutually exclusive: switch run to resume
+		ar.buildMode = "resume"
+		ar.cleanPackageCache = false
 	}
 
 	desc, err := ar.pipeline.Descendants([]string{jobID})
@@ -1407,9 +1428,11 @@ func (e *Engine) dispatchLocked() {
 				SyncPaths:        spec.SyncPaths,
 				Variables:        jobVars,
 				ToolPaths:        combinedTools,
-				TimeoutMinutes:   spec.TimeoutMinutes,
-				StartStepIndex:   ar.startSteps[jid],
-				Steps:            spec.Steps,
+				TimeoutMinutes:    spec.TimeoutMinutes,
+				StartStepIndex:    ar.startSteps[jid],
+				BuildMode:         ar.buildMode,
+				CleanPackageCache: ar.cleanPackageCache,
+				Steps:             spec.Steps,
 			}
 
 			env, err := protocol.MakeEnvelope(protocol.MsgAssignJob, assignment)
