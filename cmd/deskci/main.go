@@ -815,8 +815,8 @@ func applyUpConfig(
 		*pipelinesDir = config.ResolvePath(cfg.SourceDir, u.PipelinesDir)
 		hasPaths = true
 	}
-	if !cmd.Flags().Changed("workspace") && u.Workspace != "" {
-		*workspace = config.ResolvePath(cfg.SourceDir, u.Workspace)
+	if !cmd.Flags().Changed("workspace") && u.EffectiveWorkspace() != "" {
+		*workspace = config.ResolvePath(cfg.SourceDir, u.EffectiveWorkspace())
 		hasPaths = true
 	}
 	if !cmd.Flags().Changed("data") && u.DataDir != "" {
@@ -867,8 +867,8 @@ func applyServerConfig(
 		*pipelinesDir = config.ResolvePath(cfg.SourceDir, s.PipelinesDir)
 		hasPaths = true
 	}
-	if !cmd.Flags().Changed("workspace") && s.Workspace != "" {
-		*workspace = config.ResolvePath(cfg.SourceDir, s.Workspace)
+	if !cmd.Flags().Changed("workspace") && s.EffectiveWorkspace() != "" {
+		*workspace = config.ResolvePath(cfg.SourceDir, s.EffectiveWorkspace())
 		hasPaths = true
 	}
 	if !cmd.Flags().Changed("data") && s.DataDir != "" {

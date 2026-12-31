@@ -68,6 +68,29 @@ broker:
 	}
 }
 
+func TestWorkspaceDirAlias(t *testing.T) {
+	dir := t.TempDir()
+	content := `
+up:
+  workspaceDir: C:\src\repo-up
+server:
+  workspaceDir: C:\src\repo-srv
+`
+	if err := os.WriteFile(filepath.Join(dir, DefaultFilename), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFromDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Up.EffectiveWorkspace() != `C:\src\repo-up` {
+		t.Fatalf("expected up workspaceDir alias, got %q", cfg.Up.EffectiveWorkspace())
+	}
+	if cfg.Server.EffectiveWorkspace() != `C:\src\repo-srv` {
+		t.Fatalf("expected server workspaceDir alias, got %q", cfg.Server.EffectiveWorkspace())
+	}
+}
+
 func TestSetupLogRedirection(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &FileConfig{

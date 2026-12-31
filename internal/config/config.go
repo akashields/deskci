@@ -49,7 +49,15 @@ type ServerConfig struct {
 	DataDir      string `yaml:"dataDir"`
 	PipelinesDir string `yaml:"pipelinesDir"`
 	Workspace    string `yaml:"workspace"`
+	WorkspaceDir string `yaml:"workspaceDir"` // Alias for workspace
 	File         string `yaml:"file"`
+}
+
+func (c ServerConfig) EffectiveWorkspace() string {
+	if strings.TrimSpace(c.WorkspaceDir) != "" {
+		return c.WorkspaceDir
+	}
+	return c.Workspace
 }
 
 type UpConfig struct {
@@ -57,6 +65,7 @@ type UpConfig struct {
 	DataDir      string   `yaml:"dataDir"`
 	PipelinesDir string   `yaml:"pipelinesDir"`
 	Workspace    string   `yaml:"workspace"`
+	WorkspaceDir string   `yaml:"workspaceDir"` // Alias for workspace
 	File         string   `yaml:"file"`
 	Workers      *int     `yaml:"workers"`
 	Tags         []string `yaml:"tags"`
@@ -66,6 +75,13 @@ type UpConfig struct {
 	WSLSlots     *int     `yaml:"wslSlots"`
 	WSLBinary    string   `yaml:"wslBinary"`
 	WSLPathMaps  []string `yaml:"wslPathMaps"`
+}
+
+func (c UpConfig) EffectiveWorkspace() string {
+	if strings.TrimSpace(c.WorkspaceDir) != "" {
+		return c.WorkspaceDir
+	}
+	return c.Workspace
 }
 
 type BrokerConfig struct {
