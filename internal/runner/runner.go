@@ -28,6 +28,7 @@ import (
 var runtimeVarRe = regexp.MustCompile(`\$\(([A-Za-z0-9_.-]+)\)`)
 
 type Callbacks struct {
+	WorkDir      string // Optional base dir for synced job workspaces (defaults to <temp>/deskci-src/)
 	OnStepUpdate func(protocol.StepUpdatePayload)
 	OnLogBatch   func(protocol.LogBatchPayload)
 	OnIssue      func(protocol.IssuePayload)
@@ -63,7 +64,7 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 	localHost, _ := os.Hostname()
 	isRemoteHost := job.OrchestratorHost != "" && localHost != "" && !strings.EqualFold(localHost, job.OrchestratorHost)
 	if strings.EqualFold(job.Sources, "sync") && isRemoteHost && job.ServerURL != "" {
-		syncedDir, syncErr := downloadAndExtractSources(ctx, job.ServerURL, job.RunID, job.JobID)
+		syncedDir, syncErr := downloadAndExtractSources(ctx, job.ServerURL, job.RunID, job.JobID, cb.WorkDir)
 		if syncErr != nil {
 			return JobResult{Status: "failed", ExitCode: 1, ErrorMsg: fmt.Sprintf("source sync failed: %v", syncErr)}
 		}
@@ -1035,8 +1036,20 @@ func expandVars(s string, vars map[string]string) string {
 	})
 }
 
-func downloadAndExtractSources(ctx context.Context, serverURL, runID, jobID string) (string, error) {
-	destDir := filepath.Join(os.TempDir(), "deskci-src", fmt.Sprintf("%s-%s", runID, jobID))
+// workBaseDir returns the configured opt-in workDir when non-empty, otherwise
+// the default OS temp directory (<temp>/deskci-src/).
+func workBaseDir(override string) string {
+	if override = strings.TrimSpace(override); override != "" {
+		if abs, err := filepath.Abs(override); err == nil {
+			return abs
+		}
+		return override
+	}
+	return filepath.Join(os.TempDir(), "deskci-src")
+}
+
+func downloadAndExtractSources(ctx context.Context, serverURL, runID, jobID, workDirOverride string) (string, error) {
+	destDir := filepath.Join(workBaseDir(workDirOverride), fmt.Sprintf("%s-%s", runID, jobID))
 	_ = os.RemoveAll(destDir)
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return "", err

@@ -179,7 +179,7 @@ func routableOrchestratorURL(raw string) string {
 	return strings.TrimRight(u.String(), "/")
 }
 
-func (e *Engine) requestBrokerLease(brokerURL, token, orchestratorURL, runID, jobID string, demands []string) bool {
+func (e *Engine) requestBrokerLease(brokerURL, token, orchestratorURL, runID, jobID string, demands []string) (leased bool, isK8sJob bool) {
 	payload, err := json.Marshal(map[string]any{
 		"orchestratorUrl": orchestratorURL,
 		"runId":           runID,
@@ -187,29 +187,39 @@ func (e *Engine) requestBrokerLease(brokerURL, token, orchestratorURL, runID, jo
 		"demands":         demands,
 	})
 	if err != nil {
-		return false
+		return false, false
 	}
 	req, err := http.NewRequest(http.MethodPost, brokerURL+"/api/broker/lease", bytes.NewReader(payload))
 	if err != nil {
-		return false
+		return false, false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("[scheduler] broker lease request for %s/%s failed: %v", runID, jobID, err)
-		return false
+		return false, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		log.Printf("[scheduler] broker lease for %s/%s unavailable: HTTP %d", runID, jobID, resp.StatusCode)
-		return false
+		return false, false
+	}
+	var lr struct {
+		Kind    string `json:"kind"`
+		JobName string `json:"jobName"`
+		OS      string `json:"os"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&lr)
+	if lr.Kind == "k8s-job" {
+		log.Printf("[scheduler] broker spawned k8s job %s (os=%s) for %s/%s (connect -> %s)", lr.JobName, lr.OS, runID, jobID, orchestratorURL)
+		return true, true
 	}
 	log.Printf("[scheduler] broker leased worker for %s/%s (connect -> %s)", runID, jobID, orchestratorURL)
-	return true
+	return true, false
 }
 
 func (e *Engine) DefaultPipelineFile() string {
@@ -1395,24 +1405,24 @@ func (e *Engine) dispatchLocked() {
 				if bURL, bTok := e.brokerConfigLocked(); bURL != "" {
 					leaseKey := runID + ":" + jid
 					lastReq, hasPending := e.brokerLeases[leaseKey]
-					cooldownActive := hasPending && time.Since(lastReq) <= 10*time.Second
+					cooldownActive := hasPending && time.Now().Before(lastReq)
 					// Spread work across remote broker workers before stacking a 2nd+ slot
 					// onto an already-busy local/connected agent.
 					if ag == nil || len(ag.activeSlots) > 0 {
 						if cooldownActive {
-							if ag == nil {
-								continue
-							}
-							// If a broker lease is already in-flight for this job, let it connect
 							continue
 						}
 						orchURL := routableOrchestratorURL(e.serverURL)
 						demandsCopy := append([]string(nil), spec.Demands...)
-						// Try leasing synchronously (fast 2s timeout) so we only fall back to
-						// stacking onto a busy local slot if no idle pool worker is available.
-						leased := e.requestBrokerLease(bURL, bTok, orchURL, runID, jid, demandsCopy)
+						// Try leasing synchronously so we only fall back to
+						// stacking onto a busy local slot if no idle pool worker or k8s job is available.
+						leased, isK8s := e.requestBrokerLease(bURL, bTok, orchURL, runID, jid, demandsCopy)
 						if leased {
-							e.brokerLeases[leaseKey] = time.Now()
+							cooldown := 10 * time.Second
+							if isK8s {
+								cooldown = 60 * time.Second
+							}
+							e.brokerLeases[leaseKey] = time.Now().Add(cooldown)
 							continue
 						}
 					}

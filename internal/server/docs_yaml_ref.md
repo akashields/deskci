@@ -447,7 +447,7 @@ Controls whether a job may run on remote agents and whether source files are tra
 ```
 - **`local` (default):** Schedules **only** on agents sharing the orchestrator's hostname (multiple agents on the same machine all match). Prevents accidentally dispatching jobs to remote machines that don't have the source tree.
 - **`pre-synced`:** Allows any matching agent (local or remote); assumes the workspace already exists on the remote via its own checkout, SMB share, or `--path-map`.
-- **`sync`:** Allows any matching agent. On a remote host, the agent downloads and extracts **`GET /api/runs/{id}/jobs/{jobId}/sources.zip`** (skipping `bin/`, `obj/`, `.git/`, `.deskci/`, `node_modules/`, `artifacts/`, `packages/`) into an ephemeral temp workspace (`<temp>/deskci-src/<runId>-<jobId>/`) and **auto-cleans** it on completion.
+- **`sync`:** Allows any matching agent. On a remote host, the agent downloads and extracts **`GET /api/runs/{id}/jobs/{jobId}/sources.zip`** (skipping `bin/`, `obj/`, `.git/`, `.deskci/`, `node_modules/`, `artifacts/`, `packages/`) into `<temp>/deskci-src/<runId>-<jobId>/` (or `<workDir>/<runId>-<jobId>/` when opted in via `--work-dir` / `agent.workDir`) and **auto-cleans** it on completion.
 
 ---
 
@@ -697,7 +697,7 @@ deskci agent run `
   --min-free-ram-mb 2048 `
   --control-listen 127.0.0.1:5077
 ```
-- **Ephemeral workspace cleanup:** Borrowed `sources: sync` jobs execute in `<temp>/deskci-src/<runId>-<jobId>/` and automatically delete the folder when finished.
+- **Ephemeral workspace cleanup:** Borrowed `sources: sync` jobs execute in `<temp>/deskci-src/<runId>-<jobId>/` by default (or `<workDir>/<runId>-<jobId>/` when opted in via `--work-dir` / `agent.workDir`) and automatically delete the folder when finished.
 - **Zero-CGO host control API (`127.0.0.1:5077`) & CLI** (ready for a future Windows-only tray helper without breaking Linux/WSL cross-compilation):
   ```powershell
   deskci agent status
@@ -720,6 +720,14 @@ deskci agent run `
 | `POST /api/broker/workers/{id}/heartbeat` | HTTP heartbeat update (`busySlots`, `cpuPct`, `freeRamMB`, `paused`). |
 | `POST /api/broker/workers/{id}/pause` | Pauses (`{"paused": true, "durationMinutes": 60}`) or resumes (`{"paused": false}`) a worker. |
 | `POST /api/broker/lease` | Matches an eligible worker for `{ orchestratorUrl, runId, jobId, demands }` and sends a `ConnectDirective`. |
+
+### Kubernetes Ephemeral Job Agents (`v0.4.8+`)
+When no idle shared pool worker is available, `deskci broker` can spawn **ephemeral Kubernetes `batch/v1` Jobs** (Linux or Windows) using an `initContainer` to inject the `deskci` binary into **stock Microsoft .NET SDK images** (`mcr.microsoft.com/dotnet/sdk:10.0` / `mcr.microsoft.com/dotnet/sdk:10.0-nanoserver-ltsc2022`). Each pod runs `deskci agent run --max-jobs 1`, exits `0` after completing its job, is auto-removed from the orchestrator Agents list, and is garbage-collected via `ttlSecondsAfterFinished`.
+
+- Enable with `DESKCI_K8S_ENABLED=true` and `DESKCI_K8S_LINUX_INIT_IMAGE=<your-acr>/deskci-broker:v0.4.8` (plus optional `DESKCI_K8S_WINDOWS_INIT_IMAGE`, `DESKCI_K8S_IMAGE_PULL_SECRET`, `--k8s-max-jobs`, `--k8s-ttl-seconds`).
+- Full RBAC manifest: `deploy/broker/k8s-rbac.yaml`.
+- Full setup guide: `docs/kubernetes-job-agents.md`.
+- Check broker K8s status via `GET /api/broker/k8s`.
 
 ---
 
@@ -750,6 +758,9 @@ agent:
   server: http://orchestrator:5050
   slots: 4
   tags: [vs2022, dotnet10]
+  # Optional opt-in base folder for synced job workspaces (relative to this file's dir).
+  # Defaults to <temp>/deskci-src/ when omitted.
+  # workDir: _work
   pathMaps:
     - C:\src=/mnt/c/src
   # Or register as a shared pool worker via `deskci broker`:

@@ -27,6 +27,7 @@ type Config struct {
 	Slots     int
 	Tags      []string
 	PathMaps  []runner.PathMapping
+	WorkDir   string // Optional opt-in base dir for synced job workspaces (default <temp>/deskci-src/)
 	Quiet     bool
 	// MaxJobs > 0 disconnects automatically after executing that many jobs (used for temporary broker leases).
 	MaxJobs   int
@@ -75,6 +76,14 @@ func (a *Agent) Run(ctx context.Context) error {
 		err := a.connectAndServe(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if a.cfg.MaxJobs > 0 {
+			a.mu.Lock()
+			done := a.cfg.doneCount >= a.cfg.MaxJobs
+			a.mu.Unlock()
+			if done {
+				return nil
+			}
 		}
 		if !a.cfg.Quiet {
 			log.Printf("[agent %s] disconnected (%v), reconnecting in %v...", a.cfg.Name, err, backoff)
@@ -216,6 +225,7 @@ func (a *Agent) executeAssignedJob(parentCtx context.Context, job protocol.JobAs
 	}
 
 	res := runner.ExecuteJob(jobCtx, job, a.cfg.PathMaps, runner.Callbacks{
+		WorkDir: a.cfg.WorkDir,
 		OnStepUpdate: func(p protocol.StepUpdatePayload) {
 			_ = a.send(protocol.MsgStepUpdate, p)
 		},

@@ -238,8 +238,8 @@ func newAgentCmd() *cobra.Command {
 		Short: "Run and manage DeskCI build agents",
 	}
 
-	var serverURL, name, brokerURL, brokerToken, controlListen string
-	var slots int
+	var serverURL, name, brokerURL, brokerToken, controlListen, workDir string
+	var slots, maxJobs int
 	var maxCPU float64
 	var minFreeRAMMB uint64
 	var tags, pathMaps []string
@@ -254,7 +254,7 @@ func newAgentCmd() *cobra.Command {
 			}
 			defer cleanupLogs()
 			if fileCfg != nil {
-				applyAgentConfig(cmd, fileCfg, &serverURL, &name, &slots, &tags, &pathMaps, &brokerURL, &brokerToken, &controlListen, &maxCPU, &minFreeRAMMB)
+				applyAgentConfig(cmd, fileCfg, &serverURL, &name, &slots, &tags, &pathMaps, &workDir, &brokerURL, &brokerToken, &controlListen, &maxCPU, &minFreeRAMMB)
 				log.Printf("Loaded config from %s", fileCfg.SourcePath)
 			}
 			if brokerToken == "" && !cmd.Flags().Changed("token") {
@@ -270,6 +270,7 @@ func newAgentCmd() *cobra.Command {
 					Name:          name,
 					Slots:         slots,
 					Tags:          tags,
+					WorkDir:       workDir,
 					MaxCPU:        maxCPU,
 					MinFreeRAMMB:  minFreeRAMMB,
 				})
@@ -281,6 +282,8 @@ func newAgentCmd() *cobra.Command {
 				Slots:     slots,
 				Tags:      tags,
 				PathMaps:  parsePathMaps(pathMaps),
+				WorkDir:   workDir,
+				MaxJobs:   maxJobs,
 			})
 		},
 	}
@@ -295,6 +298,8 @@ func newAgentCmd() *cobra.Command {
 	runCmd.Flags().IntVar(&slots, "slots", 2, "Concurrent job slots on this agent")
 	runCmd.Flags().StringSliceVar(&tags, "tags", nil, "Capability tags (e.g. vs2022,dotnet10,biztalk)")
 	runCmd.Flags().StringSliceVar(&pathMaps, "path-map", nil, "Path prefix rewrite for WSL/Linux (e.g. C:\\TFS=/mnt/c/TFS)")
+	runCmd.Flags().StringVar(&workDir, "work-dir", "", "Optional opt-in base directory for synced job workspaces (default: OS temp dir)")
+	runCmd.Flags().IntVar(&maxJobs, "max-jobs", 0, "Disconnect and exit after completing N jobs (marks agent ephemeral; used by Kubernetes Job pods)")
 
 	// Host control CLI commands (talk to local agent control API — zero-CGO tray-friendly)
 	controlCall := func(method, path, body string) error {
@@ -365,6 +370,7 @@ func newAgentCmd() *cobra.Command {
 				Slots:     slots,
 				Tags:      tags,
 				PathMaps:  parsePathMaps(pathMaps),
+				WorkDir:   workDir,
 			}
 			msg, err := agent.ControlService(strings.ToLower(args[0]), cfg, svcName, svcDisplay, svcWorkDir)
 			if err != nil {
@@ -382,6 +388,7 @@ func newAgentCmd() *cobra.Command {
 	svcCmd.Flags().IntVar(&slots, "slots", 2, "Concurrent job slots on this agent")
 	svcCmd.Flags().StringSliceVar(&tags, "tags", nil, "Capability tags (e.g. vs2022,dotnet10,biztalk)")
 	svcCmd.Flags().StringSliceVar(&pathMaps, "path-map", nil, "Path prefix rewrite for WSL/Linux (e.g. C:\\TFS=/mnt/c/TFS)")
+	svcCmd.Flags().StringVar(&workDir, "work-dir", "", "Optional opt-in base directory for synced job workspaces (default: OS temp dir)")
 
 	agentCmd.AddCommand(runCmd, svcCmd, pauseCmd, resumeCmd, evictCmd, statusCmd)
 	return agentCmd
@@ -389,9 +396,13 @@ func newAgentCmd() *cobra.Command {
 
 func newBrokerCmd() *cobra.Command {
 	var listen, token string
+	var k8sEnabled bool
+	var k8sNamespace, k8sLinuxInit, k8sWinInit, k8sLinuxImg, k8sWinImg, k8sPullSecret string
+	var k8sMaxJobs, k8sTTL int
+
 	cmd := &cobra.Command{
 		Use:   "broker",
-		Short: "Run the lightweight DeskCI registration/pool broker (for sharing idle dev workers)",
+		Short: "Run the lightweight DeskCI registration/pool broker (for sharing idle dev workers & Kubernetes Job agents)",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			fileCfg, cleanupLogs, err := loadConfigWithLogs()
 			if err != nil {
@@ -410,13 +421,63 @@ func newBrokerCmd() *cobra.Command {
 			if token == "" && !cmd.Flags().Changed("token") {
 				token = os.Getenv("DESKCI_BROKER_TOKEN")
 			}
+			if !cmd.Flags().Changed("k8s-enabled") && strings.EqualFold(os.Getenv("DESKCI_K8S_ENABLED"), "true") {
+				k8sEnabled = true
+			}
+			if k8sNamespace == "" {
+				k8sNamespace = os.Getenv("DESKCI_K8S_NAMESPACE")
+			}
+			if k8sLinuxInit == "" {
+				k8sLinuxInit = os.Getenv("DESKCI_K8S_LINUX_INIT_IMAGE")
+			}
+			if k8sWinInit == "" {
+				k8sWinInit = os.Getenv("DESKCI_K8S_WINDOWS_INIT_IMAGE")
+			}
+			if k8sLinuxImg == "" {
+				k8sLinuxImg = os.Getenv("DESKCI_K8S_LINUX_IMAGE")
+			}
+			if k8sWinImg == "" {
+				k8sWinImg = os.Getenv("DESKCI_K8S_WINDOWS_IMAGE")
+			}
+			if k8sPullSecret == "" {
+				k8sPullSecret = os.Getenv("DESKCI_K8S_IMAGE_PULL_SECRET")
+			}
+
 			srv := broker.NewServer(token)
-			log.Printf("DeskCI Pool Broker listening on http://%s (auth=%v)", listen, strings.TrimSpace(token) != "")
+			if k8sEnabled {
+				sp, err := broker.NewK8sSpawner(broker.K8sConfig{
+					Enabled:          true,
+					Namespace:        k8sNamespace,
+					LinuxInitImage:   k8sLinuxInit,
+					WindowsInitImage: k8sWinInit,
+					LinuxImage:       k8sLinuxImg,
+					WindowsImage:     k8sWinImg,
+					ImagePullSecret:  k8sPullSecret,
+					MaxJobs:          k8sMaxJobs,
+					TTLSeconds:       k8sTTL,
+				})
+				if err != nil {
+					return fmt.Errorf("init k8s spawner: %w", err)
+				}
+				srv.SetK8sSpawner(sp)
+				log.Printf("DeskCI Kubernetes Job spawner enabled (ns=%s maxJobs=%d linuxInit=%s winInit=%s)",
+					k8sNamespace, k8sMaxJobs, k8sLinuxInit, k8sWinInit)
+			}
+			log.Printf("DeskCI Pool Broker listening on http://%s (auth=%v k8s=%v)", listen, strings.TrimSpace(token) != "", k8sEnabled)
 			return http.ListenAndServe(listen, srv.Handler())
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", "0.0.0.0:5060", "HTTP listen address")
 	cmd.Flags().StringVar(&token, "token", "", "Shared pre-shared token (fallback env: DESKCI_BROKER_TOKEN)")
+	cmd.Flags().BoolVar(&k8sEnabled, "k8s-enabled", false, "Enable spawning ephemeral Kubernetes Job agents when no idle pool worker is available (env: DESKCI_K8S_ENABLED)")
+	cmd.Flags().StringVar(&k8sNamespace, "k8s-namespace", "", "Kubernetes namespace for spawned Jobs (default: broker pod namespace; env: DESKCI_K8S_NAMESPACE)")
+	cmd.Flags().StringVar(&k8sLinuxInit, "k8s-linux-init-image", "", "Init container image containing /usr/local/bin/deskci (env: DESKCI_K8S_LINUX_INIT_IMAGE)")
+	cmd.Flags().StringVar(&k8sWinInit, "k8s-windows-init-image", "", "Init container image containing deskci.exe (env: DESKCI_K8S_WINDOWS_INIT_IMAGE)")
+	cmd.Flags().StringVar(&k8sLinuxImg, "k8s-linux-image", "", "Stock Linux build image (default: mcr.microsoft.com/dotnet/sdk:10.0; env: DESKCI_K8S_LINUX_IMAGE)")
+	cmd.Flags().StringVar(&k8sWinImg, "k8s-windows-image", "", "Stock Windows build image (default: mcr.microsoft.com/dotnet/sdk:10.0-nanoserver-ltsc2022; env: DESKCI_K8S_WINDOWS_IMAGE)")
+	cmd.Flags().StringVar(&k8sPullSecret, "k8s-image-pull-secret", "", "Optional imagePullSecret name for ACR/private registries (env: DESKCI_K8S_IMAGE_PULL_SECRET)")
+	cmd.Flags().IntVar(&k8sMaxJobs, "k8s-max-jobs", 10, "Max concurrent Kubernetes Jobs spawned by this broker")
+	cmd.Flags().IntVar(&k8sTTL, "k8s-ttl-seconds", 120, "ttlSecondsAfterFinished for completed Kubernetes Jobs")
 	return cmd
 }
 
@@ -801,7 +862,7 @@ func applyAgentConfig(
 	serverURL, name *string,
 	slots *int,
 	tags, pathMaps *[]string,
-	brokerURL, brokerToken, controlListen *string,
+	workDir, brokerURL, brokerToken, controlListen *string,
 	maxCPU *float64,
 	minFreeRAMMB *uint64,
 ) {
@@ -820,6 +881,9 @@ func applyAgentConfig(
 	}
 	if !cmd.Flags().Changed("path-map") && len(a.PathMaps) > 0 {
 		*pathMaps = a.PathMaps
+	}
+	if !cmd.Flags().Changed("work-dir") && a.WorkDir != "" {
+		*workDir = config.ResolvePath(cfg.SourceDir, a.WorkDir)
 	}
 	if !cmd.Flags().Changed("broker") && a.Broker != "" {
 		*brokerURL = a.Broker

@@ -73,6 +73,9 @@ func newAgentService(cfg Config, svcName, displayName, workingDir string) (servi
 		for _, pm := range cfg.PathMaps {
 			args = append(args, "--path-map", pm.From+"="+pm.To)
 		}
+		if cfg.WorkDir != "" {
+			args = append(args, "--work-dir", cfg.WorkDir)
+		}
 	}
 	svcCfg := &service.Config{
 		Name:             svcName,

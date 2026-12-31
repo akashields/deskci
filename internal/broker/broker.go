@@ -60,10 +60,17 @@ type workerConn struct {
 
 type Server struct {
 	token    string
+	k8s      *K8sSpawner
 	mu       sync.Mutex
 	workers  map[string]*workerConn
 	upgrader websocket.Upgrader
 	mux      *http.ServeMux
+}
+
+func (s *Server) SetK8sSpawner(sp *K8sSpawner) {
+	s.mu.Lock()
+	s.k8s = sp
+	s.mu.Unlock()
 }
 
 func NewServer(token string) *Server {
@@ -88,6 +95,7 @@ func (s *Server) routes() {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	s.mux.HandleFunc("GET /api/broker/workers", s.withAuth(s.handleListWorkers))
+	s.mux.HandleFunc("GET /api/broker/k8s", s.withAuth(s.handleK8sStatus))
 	s.mux.HandleFunc("GET /api/broker/workers/{id}/ws", s.withAuth(s.handleWorkerWS))
 	s.mux.HandleFunc("POST /api/broker/workers/{id}/heartbeat", s.withAuth(s.handleHeartbeat))
 	s.mux.HandleFunc("POST /api/broker/workers/{id}/pause", s.withAuth(s.handlePauseWorker))
@@ -292,7 +300,29 @@ func (s *Server) handleLease(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if best == nil {
+		k8sSpawner := s.k8s
 		s.mu.Unlock()
+		if k8sSpawner != nil {
+			leaseID := uuid.NewString()[:8]
+			jobName, targetOS, err := k8sSpawner.SpawnJob(r.Context(), req, leaseID)
+			if err != nil {
+				log.Printf("[broker] k8s job spawn failed for %s/%s: %v", req.RunID, req.JobID, err)
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+					"error": fmt.Sprintf("no idle pool worker and k8s job spawn failed: %v", err),
+				})
+				return
+			}
+			log.Printf("[broker] spawned k8s job %s (os=%s) for %s/%s -> %s", jobName, targetOS, req.RunID, req.JobID, req.OrchestratorURL)
+			writeJSON(w, http.StatusOK, map[string]any{
+				"leased":          true,
+				"kind":            "k8s-job",
+				"leaseId":         leaseID,
+				"jobName":         jobName,
+				"os":              targetOS,
+				"orchestratorUrl": req.OrchestratorURL,
+			})
+			return
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no eligible idle pool worker available"})
 		return
 	}
@@ -368,6 +398,17 @@ func workerMatchesDemands(w WorkerInfo, demands []string) bool {
 		}
 	}
 	return true
+}
+
+func (s *Server) handleK8sStatus(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	sp := s.k8s
+	s.mu.Unlock()
+	if sp == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
+		return
+	}
+	writeJSON(w, http.StatusOK, sp.ConfigSummary())
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

@@ -1,0 +1,130 @@
+package broker
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestBuildJobManifestLinuxAndWindows(t *testing.T) {
+	sp, err := NewK8sSpawner(K8sConfig{
+		Enabled:          true,
+		Namespace:        "deskci",
+		LinuxInitImage:   "myacr.azurecr.io/deskci-broker:v0.4.8",
+		WindowsInitImage: "myacr.azurecr.io/deskci-agent-init-win:v0.4.8",
+		ImagePullSecret:  "acr-pull",
+		TTLSeconds:       90,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req := LeaseRequest{
+		OrchestratorURL: "http://dev-vm-01.corp.local:5050",
+		RunID:           "run-123",
+		JobID:           "Build_Api",
+		Demands:         []string{"os=linux"},
+	}
+	name, manifest, err := sp.BuildJobManifest(req, "abc123", TargetOSFromDemands(req.Demands))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(name, "deskci-agent-") {
+		t.Fatalf("unexpected job name: %s", name)
+	}
+	b, _ := json.Marshal(manifest)
+	s := string(b)
+	for _, want := range []string{
+		`"mcr.microsoft.com/dotnet/sdk:10.0"`,
+		`"myacr.azurecr.io/deskci-broker:v0.4.8"`,
+		`"acr-pull"`,
+		`"--max-jobs","1"`,
+		`"kubernetes.io/os":"linux"`,
+		`"ttlSecondsAfterFinished":90`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("linux manifest missing %s:\n%s", want, s)
+		}
+	}
+
+	winReq := LeaseRequest{
+		OrchestratorURL: "http://dev-vm-01.corp.local:5050",
+		RunID:           "run-123",
+		JobID:           "Build_WinApi",
+		Demands:         []string{"os=windows"},
+	}
+	_, winManifest, err := sp.BuildJobManifest(winReq, "def456", TargetOSFromDemands(winReq.Demands))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, _ := json.Marshal(winManifest)
+	ws := string(wb)
+	for _, want := range []string{
+		`"mcr.microsoft.com/dotnet/sdk:10.0-nanoserver-ltsc2022"`,
+		`"myacr.azurecr.io/deskci-agent-init-win:v0.4.8"`,
+		`"C:\\deskci\\deskci.exe"`,
+		`"kubernetes.io/os":"windows"`,
+	} {
+		if !strings.Contains(ws, want) {
+			t.Fatalf("windows manifest missing %s:\n%s", want, ws)
+		}
+	}
+}
+
+func TestHandleLeaseSpawnsK8sJob(t *testing.T) {
+	var createdJob map[string]any
+	mockK8s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/jobs"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/jobs"):
+			_ = json.NewDecoder(r.Body).Decode(&createdJob)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(createdJob)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockK8s.Close()
+
+	sp, err := NewK8sSpawner(K8sConfig{
+		Enabled:        true,
+		APIServer:      mockK8s.URL,
+		Namespace:      "deskci",
+		Token:          "fake-sa-token",
+		LinuxInitImage: "myacr.azurecr.io/deskci-broker:v0.4.8",
+		MaxJobs:        5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer("tok")
+	srv.SetK8sSpawner(sp)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	body := bytes.NewBufferString(`{"orchestratorUrl":"http://dev-vm:5050","runId":"r1","jobId":"j1","demands":["os=linux"]}`)
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/broker/lease", body)
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK from lease, got %d", resp.StatusCode)
+	}
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	if out["kind"] != "k8s-job" || out["os"] != "linux" {
+		t.Fatalf("unexpected lease response: %+v", out)
+	}
+	if createdJob == nil {
+		t.Fatalf("expected mock k8s API to receive Job POST")
+	}
+}

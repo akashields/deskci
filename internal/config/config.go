@@ -36,6 +36,7 @@ type AgentConfig struct {
 	Slots         *int     `yaml:"slots"`
 	Tags          []string `yaml:"tags"`
 	PathMaps      []string `yaml:"pathMaps"`
+	WorkDir       string   `yaml:"workDir"`
 	Broker        string   `yaml:"broker"`
 	Token         string   `yaml:"token"`
 	ControlListen string   `yaml:"controlListen"`

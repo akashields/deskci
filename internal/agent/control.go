@@ -25,6 +25,7 @@ type PoolConfig struct {
 	Name          string
 	Slots         int
 	Tags          []string
+	WorkDir       string // Optional opt-in base dir for synced job workspaces
 	MaxCPU        float64
 	MinFreeRAMMB  uint64
 }
@@ -262,6 +263,7 @@ func (pw *PoolWorker) serveLease(parentCtx context.Context, dir broker.ConnectDi
 		Name:      pw.cfg.Name,
 		Slots:     1,
 		Tags:      pw.cfg.Tags,
+		WorkDir:   pw.cfg.WorkDir,
 		Quiet:     false,
 		MaxJobs:   1,
 	})
