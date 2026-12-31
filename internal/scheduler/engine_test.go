@@ -215,3 +215,92 @@ done:
 		t.Fatalf("expected agent_updated offline event for perm-1")
 	}
 }
+
+func TestLeaseAckTimeoutAndRequeue(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	yml := `
+name: Lease Watchdog Test
+stages:
+  - stage: Build
+    jobs:
+      - job: ApiShared
+        steps: [{ pwsh: echo hello }]
+`
+	pFile := filepath.Join(dir, "deskci.yml")
+	if err := os.WriteFile(pFile, []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewEngine(st, "http://127.0.0.1:5050", pFile, dir)
+	eng.SetLeaseTimeout(50 * 1e6) // 50ms
+
+	s1 := &mockSender{}
+	eng.RegisterAgent(s1, protocol.RegisterPayload{
+		AgentID: "local-1", Name: "local-worker", OS: "windows", Arch: "amd64", Slots: 1,
+	})
+
+	run, err := eng.StartRun(StartRunRequest{PipelineFile: pFile, WorkspaceDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leased := s1.popAll()
+	if len(leased) != 1 || leased[0].JobID != "ApiShared" {
+		t.Fatalf("expected ApiShared leased to local-worker, got %+v", leased)
+	}
+
+	getJob := func() store.JobRunRecord {
+		jobs, err := st.GetJobRuns(run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range jobs {
+			if j.JobID == "ApiShared" {
+				return j
+			}
+		}
+		t.Fatalf("job ApiShared not found")
+		return store.JobRunRecord{}
+	}
+
+	// Confirm ack keeps status == leased until first step begins
+	eng.HandleLeaseAck(protocol.LeaseAckPayload{
+		AgentID: "local-1", RunID: run.ID, JobID: "ApiShared", SlotIndex: 0, Accepted: true,
+	})
+	jr := getJob()
+	if jr.Status != "leased" {
+		t.Fatalf("expected status=leased after ack before first step, got %s", jr.Status)
+	}
+
+	// Advance past timeout -> CheckStaleLeases must release slot, log reason, and requeue
+	requeued := eng.CheckStaleLeases(jr.StartedAt.Add(1 * 1e9))
+	if requeued != 1 {
+		t.Fatalf("expected 1 stale lease requeued, got %d", requeued)
+	}
+
+	// Now reject lease explicitly -> must immediately requeue without waiting for timeout
+	eng.HandleLeaseAck(protocol.LeaseAckPayload{
+		AgentID: "local-1", RunID: run.ID, JobID: "ApiShared", SlotIndex: 0, Accepted: false, ErrorMsg: "busy",
+	})
+	logs, _ := st.ReadLogs(run.ID, "ApiShared")
+	if len(logs) == 0 {
+		t.Fatalf("expected timeout/reject system log entry recorded for UI visibility")
+	}
+
+	// First step update moves leased -> running and prevents stale timeout requeue
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{
+		RunID: run.ID, JobID: "ApiShared", StepIndex: 0, Status: "running",
+	})
+	jr = getJob()
+	if jr.Status != "running" {
+		t.Fatalf("expected status=running after first step update, got %s", jr.Status)
+	}
+	if n := eng.CheckStaleLeases(jr.StartedAt.Add(60 * 1e9)); n != 0 {
+		t.Fatalf("expected 0 stale leases once running, got %d", n)
+	}
+}

@@ -190,9 +190,40 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 		switch env.Type {
 		case protocol.MsgAssignJob:
 			var job protocol.JobAssignment
-			if err := json.Unmarshal(env.Payload, &job); err == nil {
-				go a.executeAssignedJob(ctx, job)
+			if err := json.Unmarshal(env.Payload, &job); err != nil {
+				log.Printf("[agent %s] failed to unmarshal assign_job: %v", a.cfg.Name, err)
+				_ = a.send(protocol.MsgLeaseAck, protocol.LeaseAckPayload{
+					AgentID:  a.id,
+					Accepted: false,
+					ErrorMsg: fmt.Sprintf("invalid job assignment payload: %v", err),
+				})
+				continue
 			}
+			key := job.RunID + ":" + job.JobID
+			a.mu.Lock()
+			_, alreadyActive := a.active[key]
+			a.mu.Unlock()
+			if alreadyActive {
+				log.Printf("[agent %s] rejecting duplicate lease for %s/%s (slot %d)", a.cfg.Name, job.RunID, job.JobID, job.SlotIndex)
+				_ = a.send(protocol.MsgLeaseAck, protocol.LeaseAckPayload{
+					AgentID:   a.id,
+					RunID:     job.RunID,
+					JobID:     job.JobID,
+					SlotIndex: job.SlotIndex,
+					Accepted:  false,
+					ErrorMsg:  "job already active on agent",
+				})
+				continue
+			}
+			log.Printf("[agent %s] accepted lease %s/%s (slot %d)", a.cfg.Name, job.RunID, job.JobID, job.SlotIndex)
+			_ = a.send(protocol.MsgLeaseAck, protocol.LeaseAckPayload{
+				AgentID:   a.id,
+				RunID:     job.RunID,
+				JobID:     job.JobID,
+				SlotIndex: job.SlotIndex,
+				Accepted:  true,
+			})
+			go a.executeAssignedJob(ctx, job)
 		case protocol.MsgCancelJob:
 			var c protocol.CancelJobPayload
 			if err := json.Unmarshal(env.Payload, &c); err == nil {
@@ -215,6 +246,17 @@ func (a *Agent) executeAssignedJob(parentCtx context.Context, job protocol.JobAs
 	a.mu.Unlock()
 
 	defer func() {
+		if r := recover(); r != nil {
+			errMsg := fmt.Sprintf("agent panic during job execution: %v", r)
+			log.Printf("[agent %s] %s (%s/%s)", a.cfg.Name, errMsg, job.RunID, job.JobID)
+			_ = a.send(protocol.MsgJobComplete, protocol.JobCompletePayload{
+				RunID:    job.RunID,
+				JobID:    job.JobID,
+				Status:   "failed",
+				ExitCode: -1,
+				ErrorMsg: errMsg,
+			})
+		}
 		cancel()
 		a.mu.Lock()
 		delete(a.active, key)
@@ -222,7 +264,7 @@ func (a *Agent) executeAssignedJob(parentCtx context.Context, job protocol.JobAs
 	}()
 
 	if !a.cfg.Quiet {
-		log.Printf("[agent %s] running %s/%s (slot %d)", a.cfg.Name, job.StageID, job.JobID, job.SlotIndex)
+		log.Printf("[agent %s] starting %s/%s (slot %d, sources=%s)", a.cfg.Name, job.StageID, job.JobID, job.SlotIndex, job.Sources)
 	}
 
 	// Always drive source ZIP and artifact HTTP transfers using the exact --server URL
@@ -231,9 +273,16 @@ func (a *Agent) executeAssignedJob(parentCtx context.Context, job protocol.JobAs
 		job.ServerURL = httpURL
 	}
 
+	firstStepLogged := false
 	res := runner.ExecuteJob(jobCtx, job, a.cfg.PathMaps, runner.Callbacks{
 		WorkDir: a.cfg.WorkDir,
 		OnStepUpdate: func(p protocol.StepUpdatePayload) {
+			if !firstStepLogged && p.Status == "running" {
+				firstStepLogged = true
+				if !a.cfg.Quiet {
+					log.Printf("[agent %s] first step dispatched %s/%s step=%d", a.cfg.Name, job.RunID, job.JobID, p.StepIndex)
+				}
+			}
 			_ = a.send(protocol.MsgStepUpdate, p)
 		},
 		OnLogBatch: func(p protocol.LogBatchPayload) {

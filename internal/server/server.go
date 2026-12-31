@@ -824,6 +824,11 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 			if err := json.Unmarshal(env.Payload, &p); err == nil {
 				s.engine.HandleHeartbeat(p)
 			}
+		case protocol.MsgLeaseAck:
+			var p protocol.LeaseAckPayload
+			if err := json.Unmarshal(env.Payload, &p); err == nil {
+				s.engine.HandleLeaseAck(p)
+			}
 		case protocol.MsgStepUpdate:
 			var p protocol.StepUpdatePayload
 			if err := json.Unmarshal(env.Payload, &p); err == nil {

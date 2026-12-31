@@ -85,6 +85,9 @@ type Engine struct {
 	agents              map[string]*connectedAgent
 	rrIndex             int                  // Round-robin tie-breaker cursor across agents
 	brokerLeases        map[string]time.Time // "runID:jobID" -> last lease request timestamp
+	leasedAt            map[string]time.Time // "runID:jobID" -> when leased to an agent (cleared on first step or completion)
+	leaseAcked          map[string]bool      // "runID:jobID" -> agent sent MsgLeaseAck{accepted:true}
+	leaseTimeout        time.Duration        // max wait in `leased` before auto-releasing & requeuing
 	lockCaps            map[string]int
 	lockHolders         map[string]map[string]bool // lockName -> set of "runID:jobID"
 	subsMu              sync.RWMutex
@@ -99,7 +102,7 @@ func NewEngine(st *store.Store, serverURL, defaultFile, defaultWS string) *Engin
 	} else {
 		pDir = defaultWS
 	}
-	return &Engine{
+	eng := &Engine{
 		store:               st,
 		serverURL:           strings.TrimRight(serverURL, "/"),
 		defaultFile:         defaultFile,
@@ -108,10 +111,191 @@ func NewEngine(st *store.Store, serverURL, defaultFile, defaultWS string) *Engin
 		runs:                make(map[string]*activeRun),
 		agents:              make(map[string]*connectedAgent),
 		brokerLeases:        make(map[string]time.Time),
+		leasedAt:            make(map[string]time.Time),
+		leaseAcked:          make(map[string]bool),
+		leaseTimeout:        20 * time.Second,
 		lockCaps:            make(map[string]int),
 		lockHolders:         make(map[string]map[string]bool),
 		subscribers:         make(map[chan protocol.UIEvent]string),
 	}
+	go eng.runLeaseWatchdog()
+	return eng
+}
+
+// SetLeaseTimeout overrides the lease-to-start timeout before a stalled lease is requeued.
+func (e *Engine) SetLeaseTimeout(d time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if d > 0 {
+		e.leaseTimeout = d
+	}
+}
+
+func (e *Engine) runLeaseWatchdog() {
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for range t.C {
+		e.CheckStaleLeases(time.Now().UTC())
+	}
+}
+
+// CheckStaleLeases releases and requeues any job stuck in `leased` past leaseTimeout
+// without starting its first step.
+func (e *Engine) CheckStaleLeases(now time.Time) int {
+	e.mu.Lock()
+	var stale []struct {
+		runID     string
+		jobID     string
+		agentName string
+		agentID   string
+		slotIdx   int
+		acked     bool
+		elapsed   time.Duration
+	}
+	for key, started := range e.leasedAt {
+		elapsed := now.Sub(started)
+		if elapsed < e.leaseTimeout {
+			continue
+		}
+		parts := strings.SplitN(key, ":", 2)
+		if len(parts) != 2 {
+			delete(e.leasedAt, key)
+			delete(e.leaseAcked, key)
+			continue
+		}
+		ar, ok := e.runs[parts[0]]
+		if !ok {
+			delete(e.leasedAt, key)
+			delete(e.leaseAcked, key)
+			continue
+		}
+		jr, ok := ar.jobs[parts[1]]
+		if !ok || jr.Status != "leased" {
+			delete(e.leasedAt, key)
+			delete(e.leaseAcked, key)
+			continue
+		}
+		stale = append(stale, struct {
+			runID     string
+			jobID     string
+			agentName string
+			agentID   string
+			slotIdx   int
+			acked     bool
+			elapsed   time.Duration
+		}{
+			runID:     parts[0],
+			jobID:     parts[1],
+			agentName: jr.AgentName,
+			agentID:   jr.AgentID,
+			slotIdx:   jr.SlotIndex,
+			acked:     e.leaseAcked[key],
+			elapsed:   elapsed,
+		})
+	}
+
+	if len(stale) == 0 {
+		e.mu.Unlock()
+		return 0
+	}
+
+	type evtBatch struct {
+		events []protocol.UIEvent
+	}
+	var batch evtBatch
+	for _, s := range stale {
+		reason := fmt.Sprintf("lease timed out on %s (slot %d, acked=%v) after %s before first step started — releasing lease and requeuing",
+			s.agentName, s.slotIdx, s.acked, s.elapsed.Round(time.Millisecond))
+		log.Printf("[scheduler] %s/%s: %s", s.runID, s.jobID, reason)
+		evts := e.requeueLeasedJobLocked(s.runID, s.jobID, reason, now)
+		batch.events = append(batch.events, evts...)
+	}
+	e.dispatchLocked()
+	e.mu.Unlock()
+
+	for _, evt := range batch.events {
+		e.broadcast(evt)
+	}
+	return len(stale)
+}
+
+func (e *Engine) requeueLeasedJobLocked(runID, jobID, reason string, now time.Time) []protocol.UIEvent {
+	key := runID + ":" + jobID
+	delete(e.leasedAt, key)
+	delete(e.leaseAcked, key)
+	delete(e.brokerLeases, key)
+
+	ar, ok := e.runs[runID]
+	if !ok {
+		return nil
+	}
+	jr, ok := ar.jobs[jobID]
+	if !ok || jr.Status != "leased" {
+		return nil
+	}
+	var evts []protocol.UIEvent
+	if ag, ok := e.agents[jr.AgentID]; ok {
+		// Release only if this slot still points at this job (guards against stale leases)
+		if cur, exists := ag.activeSlots[jr.SlotIndex]; exists && cur == key {
+			delete(ag.activeSlots, jr.SlotIndex)
+		}
+		ag.record.BusySlots = len(ag.activeSlots)
+		ag.record.LastSeenAt = now
+		_ = e.store.UpsertAgent(&ag.record)
+		evts = append(evts, protocol.UIEvent{Type: "agent_updated", Data: ag.record})
+	}
+	e.releaseLocksLocked(runID, jobID)
+	jr.Status = "queued"
+	jr.AgentID = ""
+	jr.AgentName = ""
+	jr.SlotIndex = 0
+	jr.StartedAt = nil
+	jr.ErrorMsg = reason
+	_ = e.store.UpdateJobRun(jr)
+
+	logEntry := store.LogEntry{
+		Timestamp: now,
+		StepIndex: 0,
+		Stream:    "system",
+		Text:      reason,
+	}
+	_ = e.store.AppendLog(runID, jobID, logEntry)
+	evts = append(evts,
+		protocol.UIEvent{Type: "log_batch", RunID: runID, JobID: jobID, Data: []store.LogEntry{logEntry}},
+		protocol.UIEvent{Type: "job_updated", RunID: runID, JobID: jobID, Data: *jr},
+		protocol.UIEvent{Type: "locks_updated", Data: e.lockSnapshotsLocked()},
+	)
+	return evts
+}
+
+// HandleLeaseAck records agent acceptance of a leased job, or immediately releases
+// and requeues it if the agent rejected the lease.
+func (e *Engine) HandleLeaseAck(p protocol.LeaseAckPayload) {
+	if p.RunID == "" || p.JobID == "" {
+		return
+	}
+	key := p.RunID + ":" + p.JobID
+	now := time.Now().UTC()
+
+	e.mu.Lock()
+	if !p.Accepted {
+		reason := fmt.Sprintf("agent %s rejected lease (slot %d): %s — requeuing", p.AgentID, p.SlotIndex, p.ErrorMsg)
+		log.Printf("[scheduler] %s/%s: %s", p.RunID, p.JobID, reason)
+		evts := e.requeueLeasedJobLocked(p.RunID, p.JobID, reason, now)
+		e.dispatchLocked()
+		e.mu.Unlock()
+		for _, evt := range evts {
+			e.broadcast(evt)
+		}
+		return
+	}
+	if ar, ok := e.runs[p.RunID]; ok {
+		if jr, ok := ar.jobs[p.JobID]; ok && jr.Status == "leased" && (jr.AgentID == p.AgentID || p.AgentID == "") {
+			e.leaseAcked[key] = true
+			log.Printf("[scheduler] lease accepted by %s for %s/%s (slot %d)", jr.AgentName, p.RunID, p.JobID, jr.SlotIndex)
+		}
+	}
+	e.mu.Unlock()
 }
 
 func (e *Engine) SetServerURL(u string) {
@@ -1107,6 +1291,10 @@ func (e *Engine) HandleStepUpdate(p protocol.StepUpdatePayload) {
 		if jr.StartedAt == nil {
 			jr.StartedAt = &ts
 		}
+		key := p.RunID + ":" + p.JobID
+		delete(e.leasedAt, key)
+		delete(e.leaseAcked, key)
+		log.Printf("[scheduler] job %s/%s entered running on %s (first step=%d)", p.RunID, p.JobID, jr.AgentName, p.StepIndex)
 		_ = e.store.UpdateJobRun(jr)
 	}
 	st := &jr.Steps[p.StepIndex]
@@ -1197,6 +1385,10 @@ func (e *Engine) handleJobCompleteLocked(p protocol.JobCompletePayload) []protoc
 	}
 
 	now := time.Now().UTC()
+	leaseKey := p.RunID + ":" + p.JobID
+	delete(e.leasedAt, leaseKey)
+	delete(e.leaseAcked, leaseKey)
+	delete(e.brokerLeases, leaseKey)
 
 	// If a borrowed remote worker evicted this job (e.g. host developer paused/reclaimed CPU),
 	// release its slot & locks and automatically re-queue it without failing the build!
@@ -1436,6 +1628,13 @@ func (e *Engine) dispatchLocked() {
 				continue
 			}
 
+			// Guard against stale lease occupying the same slot
+			leaseKey := runID + ":" + jid
+			if cur, occupied := ag.activeSlots[slotIdx]; occupied && cur != "" {
+				log.Printf("[scheduler] skipping occupied slot %d on %s (held by %s) for %s", slotIdx, ag.record.Name, cur, leaseKey)
+				continue
+			}
+
 			// Lease job to agent!
 			now := time.Now().UTC()
 			jr.Status = "leased"
@@ -1445,10 +1644,14 @@ func (e *Engine) dispatchLocked() {
 			jr.StartedAt = &now
 			_ = e.store.UpdateJobRun(jr)
 
-			ag.activeSlots[slotIdx] = runID + ":" + jid
+			ag.activeSlots[slotIdx] = leaseKey
 			ag.record.BusySlots = len(ag.activeSlots)
 			ag.record.LastSeenAt = now
 			_ = e.store.UpsertAgent(&ag.record)
+			e.leasedAt[leaseKey] = now
+			delete(e.leaseAcked, leaseKey)
+			delete(e.brokerLeases, leaseKey)
+			log.Printf("[scheduler] leased %s/%s to %s (slot %d)", runID, jid, ag.record.Name, slotIdx)
 
 			// Build full variables map for this job (run vars + stage vars + job vars + upstream job outputs)
 			jobVars := e.buildJobVariablesLocked(ar, spec)
@@ -1485,6 +1688,8 @@ func (e *Engine) dispatchLocked() {
 			if err != nil || ag.sender.Send(env) != nil {
 				// Revert lease if sending failed
 				delete(ag.activeSlots, slotIdx)
+				delete(e.leasedAt, leaseKey)
+				delete(e.leaseAcked, leaseKey)
 				ag.record.BusySlots = len(ag.activeSlots)
 				e.releaseLocksLocked(runID, jid)
 				jr.Status = "queued"

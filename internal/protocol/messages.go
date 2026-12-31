@@ -18,6 +18,7 @@ const (
 	// Agent -> Server
 	MsgRegister    = "register"
 	MsgHeartbeat   = "heartbeat"
+	MsgLeaseAck    = "lease_ack"
 	MsgStepUpdate  = "step_update"
 	MsgLogBatch    = "log_batch"
 	MsgIssue       = "issue"
@@ -53,6 +54,16 @@ type RegisteredPayload struct {
 type HeartbeatPayload struct {
 	AgentID   string `json:"agentId"`
 	BusySlots int    `json:"busySlots"`
+}
+
+// LeaseAckPayload confirms whether an agent accepted a MsgAssignJob lease before step 0 begins.
+type LeaseAckPayload struct {
+	AgentID   string `json:"agentId"`
+	RunID     string `json:"runId"`
+	JobID     string `json:"jobId"`
+	SlotIndex int    `json:"slotIndex"`
+	Accepted  bool   `json:"accepted"`
+	ErrorMsg  string `json:"errorMsg,omitempty"`
 }
 
 type JobAssignment struct {
