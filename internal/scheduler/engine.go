@@ -18,6 +18,7 @@ import (
 	"github.com/akashields/deskci/internal/cache"
 	"github.com/akashields/deskci/internal/pipeline"
 	"github.com/akashields/deskci/internal/protocol"
+	"github.com/akashields/deskci/internal/runner"
 	"github.com/akashields/deskci/internal/store"
 	"github.com/akashields/deskci/internal/version"
 	"github.com/google/uuid"
@@ -585,9 +586,16 @@ func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 	if buildMode == "" {
 		buildMode = "incremental"
 	}
-	if buildMode == "clean" && req.CleanPackageCache {
-		// Explicit opt-in only: wipe shared input cache table as well
-		_ = e.store.ClearJobCache()
+	if buildMode == "clean" {
+		// Perform cleanup ONCE at run start before any job executes, so downstream
+		// jobs never wipe outputs/artifacts published by earlier jobs in the same run.
+		runner.CleanBuildOutputs(wsDir, artifactsDir, req.CleanPackageCache, func(_ int, _ string, msg string) {
+			log.Printf("[scheduler] run %s: %s", runID, msg)
+		})
+		if req.CleanPackageCache {
+			// Explicit opt-in only: wipe shared input cache table as well
+			_ = e.store.ClearJobCache()
+		}
 	}
 	noCache := req.NoCache || buildMode == "clean"
 

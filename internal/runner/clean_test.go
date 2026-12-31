@@ -33,7 +33,7 @@ func TestCleanBuildOutputsPreservesSourceAndVCS(t *testing.T) {
 	mustMk(".git/HEAD")
 	mustMk(".nuget/packages/foo/foo.nupkg")
 
-	cleanBuildOutputs(ws, art, false, nil)
+	CleanBuildOutputs(ws, art, false, nil)
 
 	for _, removed := range []string{
 		"src/App/bin",
@@ -58,7 +58,7 @@ func TestCleanBuildOutputsPreservesSourceAndVCS(t *testing.T) {
 	}
 
 	// Explicitly requesting cleanPackageCache=true removes .nuget as well
-	cleanBuildOutputs(ws, art, true, nil)
+	CleanBuildOutputs(ws, art, true, nil)
 	if _, err := os.Stat(filepath.Join(ws, ".nuget")); !os.IsNotExist(err) {
 		t.Errorf("expected .nuget to be removed when cleanPackageCache=true")
 	}

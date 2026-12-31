@@ -165,21 +165,6 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 	lastExit := 0
 	var lastErr string
 
-	// Clean build mode: wipe prior build outputs/artifacts (preserving source & VCS)
-	// before executing step 0. Mutually exclusive with resume (StartStepIndex > 0).
-	if strings.EqualFold(job.BuildMode, "clean") && job.StartStepIndex == 0 {
-		cleanWorkDir := wsDir
-		if job.WorkingDirectory != "" {
-			jd := expandVars(job.WorkingDirectory, vars)
-			if filepath.IsAbs(jd) {
-				cleanWorkDir = jd
-			} else {
-				cleanWorkDir = filepath.Join(wsDir, jd)
-			}
-		}
-		cleanBuildOutputs(cleanWorkDir, artDir, job.CleanPackageCache, emitLog)
-	}
-
 	for i, step := range job.Steps {
 		if i < job.StartStepIndex {
 			// Preserve PATH registration for skipped tool: steps on resumed jobs

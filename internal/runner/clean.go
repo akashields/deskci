@@ -21,11 +21,11 @@ var cleanTargetDirs = map[string]bool{
 	"testresults": true,
 }
 
-// cleanBuildOutputs removes prior build outputs (bin/, obj/, TestResults/, and
+// CleanBuildOutputs removes prior build outputs (bin/, obj/, TestResults/, and
 // generated .nupkg/artifacts) without touching source files or VCS directories.
 // Package cache directories (.nuget / packages) are only removed when
 // cleanPackageCache is explicitly true.
-func cleanBuildOutputs(workDir, artDir string, cleanPackageCache bool, emitLog func(int, string, string)) {
+func CleanBuildOutputs(workDir, artDir string, cleanPackageCache bool, emitLog func(int, string, string)) {
 	removedDirs := 0
 	if workDir != "" {
 		_ = filepath.WalkDir(workDir, func(p string, d os.DirEntry, err error) error {
