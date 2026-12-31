@@ -97,6 +97,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/runs/{id}/artifacts/{name}/{filepath...}", s.handleGetArtifact)
 
 	s.mux.HandleFunc("GET /api/agents", s.handleListAgents)
+	s.mux.HandleFunc("DELETE /api/agents/{id}", s.handleDeleteAgent)
+	s.mux.HandleFunc("POST /api/agents/clear-offline", s.handleClearOfflineAgents)
 	s.mux.HandleFunc("POST /api/agents/{id}/drain", s.handleDrainAgent)
 	s.mux.HandleFunc("GET /api/pool/workers", s.handleListPoolWorkers)
 	s.mux.HandleFunc("POST /api/pool/workers/{id}/pause", s.handlePausePoolWorker)
@@ -546,6 +548,24 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		agents = []store.AgentRecord{}
 	}
 	writeJSON(w, http.StatusOK, agents)
+}
+
+func (s *Server) handleDeleteAgent(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.store.DeleteAgent(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
+}
+
+func (s *Server) handleClearOfflineAgents(w http.ResponseWriter, r *http.Request) {
+	n, err := s.store.DeleteOfflineAgents()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"deleted": n})
 }
 
 func (s *Server) handleDrainAgent(w http.ResponseWriter, r *http.Request) {

@@ -738,6 +738,19 @@ func (s *Store) MarkAllAgentsOffline() error {
 	return err
 }
 
+func (s *Store) DeleteAgent(id string) error {
+	_, err := s.db.Exec(`DELETE FROM agents WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) DeleteOfflineAgents() (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM agents WHERE status = 'offline'`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 func (s *Store) ListAgents() ([]AgentRecord, error) {
 	rows, err := s.db.Query(`
 		SELECT id, name, hostname, os, arch, cpu_count, slots, busy_slots, tags_json, capabilities_json, status, drained, connected_at, last_seen_at

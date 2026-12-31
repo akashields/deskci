@@ -452,7 +452,12 @@ export default function App() {
 
       {nav === 'agents' ? (
         <main className="main-full">
-          <AgentsPanel agents={agents} locks={locks} onToggleDrain={handleToggleDrain} />
+          <AgentsPanel
+            agents={agents}
+            locks={locks}
+            onToggleDrain={handleToggleDrain}
+            onRefreshAgents={() => api.listAgents().then(setAgents).catch(() => {})}
+          />
         </main>
       ) : nav === 'docs' ? (
         <main className="editor-main">

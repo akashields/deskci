@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Cpu, Globe, Lock, Pause, Play, RefreshCw, Server, Tag } from 'lucide-react';
+import { Cpu, Globe, Lock, Pause, Play, RefreshCw, Server, Tag, Trash2 } from 'lucide-react';
 import type { AgentRecord, LockSnapshot } from '../types';
 
 interface PoolWorkerItem {
@@ -21,9 +21,21 @@ interface AgentsPanelProps {
   agents: AgentRecord[];
   locks: LockSnapshot[];
   onToggleDrain: (agentId: string, drained: boolean) => void;
+  onRefreshAgents?: () => void;
 }
 
-export const AgentsPanel: React.FC<AgentsPanelProps> = ({ agents, locks, onToggleDrain }) => {
+export const AgentsPanel: React.FC<AgentsPanelProps> = ({ agents, locks, onToggleDrain, onRefreshAgents }) => {
+  const offlineCount = agents.filter((a) => a.status === 'offline').length;
+
+  const handleClearOffline = async () => {
+    await fetch('/api/agents/clear-offline', { method: 'POST' });
+    onRefreshAgents?.();
+  };
+
+  const handleDeleteAgent = async (id: string) => {
+    await fetch(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    onRefreshAgents?.();
+  };
   const [poolConfigured, setPoolConfigured] = useState(false);
   const [brokerUrl, setBrokerUrl] = useState('');
   const [poolWorkers, setPoolWorkers] = useState<PoolWorkerItem[]>([]);
@@ -70,9 +82,16 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({ agents, locks, onToggl
             <Server size={18} /> Build Agents ({agents.filter((a) => a.status === 'online').length}{' '}
             online / {agents.length} total)
           </h2>
-          <code className="hint-cmd">
-            deskci agent run --server http://&lt;host&gt;:5050 --slots 2 --tags dotnet10
-          </code>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {offlineCount > 0 && (
+              <button className="btn-ghost small" onClick={handleClearOffline}>
+                <Trash2 size={12} /> Clear Offline ({offlineCount})
+              </button>
+            )}
+            <code className="hint-cmd">
+              deskci agent run --server http://&lt;host&gt;:5050 --slots 2 --tags dotnet10
+            </code>
+          </div>
         </div>
 
         {agents.length === 0 ? (
@@ -97,13 +116,21 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({ agents, locks, onToggl
                         {ag.hostname} • {ag.os}/{ag.arch} • {ag.cpuCount} cores
                       </div>
                     </div>
-                    {ag.status === 'online' && (
+                    {ag.status === 'online' ? (
                       <button
                         className="btn-ghost small"
                         onClick={() => onToggleDrain(ag.id, !ag.drained)}
                       >
                         {ag.drained ? <Play size={13} /> : <Pause size={13} />}
                         {ag.drained ? 'Resume' : 'Drain'}
+                      </button>
+                    ) : (
+                      <button
+                        className="icon-btn"
+                        title="Remove offline agent"
+                        onClick={() => handleDeleteAgent(ag.id)}
+                      >
+                        <Trash2 size={14} />
                       </button>
                     )}
                   </div>

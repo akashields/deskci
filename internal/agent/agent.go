@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -45,7 +47,14 @@ func New(cfg Config) *Agent {
 		cfg.Slots = 1
 	}
 	host, _ := os.Hostname()
-	id := uuid.NewString()[:8]
+	var id string
+	if cfg.Name != "" && cfg.MaxJobs == 0 {
+		// Stable deterministic ID per host+name so restarting `deskci up` updates the existing row
+		sum := sha256.Sum256([]byte(strings.ToLower(host + ":" + cfg.Name)))
+		id = hex.EncodeToString(sum[:4])
+	} else {
+		id = uuid.NewString()[:8]
+	}
 	if cfg.Name == "" {
 		cfg.Name = fmt.Sprintf("%s-%s", host, id[:4])
 	}
