@@ -817,4 +817,4 @@ deskci agent service start --service-name deskci-agent-a
 deskci agent service start --service-name deskci-agent-b
 ```
 
-When `deskci.config.yml` exists in `--working-dir`, DeskCI registers the service with minimal arguments (`agent run`), so you can edit `deskci.config.yml` and simply restart the service to apply changes—no reinstall needed.
+When `deskci.config.yml` exists in `--working-dir`, `deskci agent service install` loads its `agent` section and embeds the explicit `agent run --broker ...` (for shared broker workers) or `agent run --server ...` (for regular agents) arguments into the Windows Service binary path—so broker workers always launch as pool workers (appearing under `/api/pool/workers`, never `/api/agents`). After editing `deskci.config.yml`, re-run `service install` (or `uninstall` + `install`) if you changed service binary-path flags.

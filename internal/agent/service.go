@@ -6,9 +6,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
-	"github.com/akashields/deskci/internal/config"
 	"github.com/kardianos/service"
 )
 
@@ -22,6 +22,24 @@ func (p *serviceProgram) Start(s service.Service) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
 	p.done = make(chan struct{})
+	if strings.TrimSpace(p.cfg.BrokerURL) != "" {
+		pw := NewPoolWorker(PoolConfig{
+			BrokerURL:     p.cfg.BrokerURL,
+			Token:         p.cfg.Token,
+			ControlListen: p.cfg.ControlListen,
+			Name:          p.cfg.Name,
+			Slots:         p.cfg.Slots,
+			Tags:          p.cfg.Tags,
+			WorkDir:       p.cfg.WorkDir,
+			MaxCPU:        p.cfg.MaxCPU,
+			MinFreeRAMMB:  p.cfg.MinFreeRAMMB,
+		})
+		go func() {
+			defer close(p.done)
+			_ = pw.Run(ctx)
+		}()
+		return nil
+	}
 	ag := New(p.cfg)
 	go func() {
 		defer close(p.done)
@@ -38,6 +56,57 @@ func (p *serviceProgram) Stop(s service.Service) error {
 		<-p.done
 	}
 	return nil
+}
+
+// BuildServiceArgs builds the explicit CLI arguments stored in the OS service binary path.
+// When BrokerURL is set, it always emits `agent run --broker ...` (never bare `agent run`).
+func BuildServiceArgs(cfg Config) []string {
+	slots := cfg.Slots
+	if slots <= 0 {
+		slots = 1
+	}
+	if strings.TrimSpace(cfg.BrokerURL) != "" {
+		args := []string{"agent", "run", "--broker", cfg.BrokerURL}
+		if cfg.Token != "" {
+			args = append(args, "--token", cfg.Token)
+		}
+		if cfg.Name != "" {
+			args = append(args, "--name", cfg.Name)
+		}
+		args = append(args, "--slots", fmt.Sprintf("%d", slots))
+		if len(cfg.Tags) > 0 {
+			args = append(args, "--tags", strings.Join(cfg.Tags, ","))
+		}
+		if cfg.WorkDir != "" {
+			args = append(args, "--work-dir", cfg.WorkDir)
+		}
+		if cfg.ControlListen != "" && cfg.ControlListen != "127.0.0.1:5077" {
+			args = append(args, "--control-listen", cfg.ControlListen)
+		}
+		if cfg.MaxCPU > 0 {
+			args = append(args, "--max-cpu", fmt.Sprintf("%g", cfg.MaxCPU))
+		}
+		if cfg.MinFreeRAMMB > 0 {
+			args = append(args, "--min-free-ram-mb", fmt.Sprintf("%d", cfg.MinFreeRAMMB))
+		}
+		return args
+	}
+
+	args := []string{"agent", "run", "--server", cfg.ServerURL}
+	if cfg.Name != "" {
+		args = append(args, "--name", cfg.Name)
+	}
+	args = append(args, "--slots", fmt.Sprintf("%d", slots))
+	if len(cfg.Tags) > 0 {
+		args = append(args, "--tags", strings.Join(cfg.Tags, ","))
+	}
+	for _, pm := range cfg.PathMaps {
+		args = append(args, "--path-map", pm.From+"="+pm.To)
+	}
+	if cfg.WorkDir != "" {
+		args = append(args, "--work-dir", cfg.WorkDir)
+	}
+	return args
 }
 
 func newAgentService(cfg Config, svcName, displayName, workingDir string) (service.Service, error) {
@@ -57,39 +126,24 @@ func newAgentService(cfg Config, svcName, displayName, workingDir string) (servi
 		}
 	}
 
-	var args []string
-	if workingDir != "" && config.HasConfigFile(workingDir) {
-		// Config-driven service: read settings from deskci.config.yml in WorkingDirectory
-		// so editing the file and restarting the service takes effect without reinstalling.
-		args = []string{"agent", "run"}
-	} else {
-		args = []string{"agent", "run", "--server", cfg.ServerURL, "--slots", fmt.Sprintf("%d", cfg.Slots)}
-		if cfg.Name != "" {
-			args = append(args, "--name", cfg.Name)
-		}
-		for _, t := range cfg.Tags {
-			args = append(args, "--tags", t)
-		}
-		for _, pm := range cfg.PathMaps {
-			args = append(args, "--path-map", pm.From+"="+pm.To)
-		}
-		if cfg.WorkDir != "" {
-			args = append(args, "--work-dir", cfg.WorkDir)
-		}
+	desc := "DeskCI distributed local build agent."
+	if strings.TrimSpace(cfg.BrokerURL) != "" {
+		desc = "DeskCI shared broker pool worker agent."
 	}
 	svcCfg := &service.Config{
 		Name:             svcName,
 		DisplayName:      displayName,
-		Description:      "DeskCI distributed local build agent.",
+		Description:      desc,
 		WorkingDirectory: workingDir,
-		Arguments:        args,
+		Arguments:        BuildServiceArgs(cfg),
 	}
 	prg := &serviceProgram{cfg: cfg}
 	return service.New(prg, svcCfg)
 }
 
-// RunAsServiceIfManaged runs the agent under the OS service manager when invoked by
-// Windows SCM or systemd; otherwise runs normally with Ctrl+C signal handling.
+// RunAsServiceIfManaged runs the agent (or shared broker pool worker when BrokerURL is set)
+// under the OS service manager when invoked by Windows SCM or systemd; otherwise runs
+// normally with Ctrl+C signal handling.
 func RunAsServiceIfManaged(cfg Config) error {
 	if !service.Interactive() {
 		s, err := newAgentService(cfg, "", "", "")
@@ -97,9 +151,23 @@ func RunAsServiceIfManaged(cfg Config) error {
 			return s.Run()
 		}
 	}
-	ag := New(cfg)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if strings.TrimSpace(cfg.BrokerURL) != "" {
+		pw := NewPoolWorker(PoolConfig{
+			BrokerURL:     cfg.BrokerURL,
+			Token:         cfg.Token,
+			ControlListen: cfg.ControlListen,
+			Name:          cfg.Name,
+			Slots:         cfg.Slots,
+			Tags:          cfg.Tags,
+			WorkDir:       cfg.WorkDir,
+			MaxCPU:        cfg.MaxCPU,
+			MinFreeRAMMB:  cfg.MinFreeRAMMB,
+		})
+		return pw.Run(ctx)
+	}
+	ag := New(cfg)
 	return ag.Run(ctx)
 }
 

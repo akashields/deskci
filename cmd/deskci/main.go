@@ -260,30 +260,19 @@ func newAgentCmd() *cobra.Command {
 			if brokerToken == "" && !cmd.Flags().Changed("token") {
 				brokerToken = os.Getenv("DESKCI_BROKER_TOKEN")
 			}
-			if strings.TrimSpace(brokerURL) != "" {
-				ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-				defer stop()
-				pw := agent.NewPoolWorker(agent.PoolConfig{
-					BrokerURL:     brokerURL,
-					Token:         brokerToken,
-					ControlListen: controlListen,
-					Name:          name,
-					Slots:         slots,
-					Tags:          tags,
-					WorkDir:       workDir,
-					MaxCPU:        maxCPU,
-					MinFreeRAMMB:  minFreeRAMMB,
-				})
-				return pw.Run(ctx)
-			}
 			return agent.RunAsServiceIfManaged(agent.Config{
-				ServerURL: serverURL,
-				Name:      name,
-				Slots:     slots,
-				Tags:      tags,
-				PathMaps:  parsePathMaps(pathMaps),
-				WorkDir:   workDir,
-				MaxJobs:   maxJobs,
+				ServerURL:     serverURL,
+				Name:          name,
+				Slots:         slots,
+				Tags:          tags,
+				PathMaps:      parsePathMaps(pathMaps),
+				WorkDir:       workDir,
+				BrokerURL:     brokerURL,
+				Token:         brokerToken,
+				ControlListen: controlListen,
+				MaxCPU:        maxCPU,
+				MinFreeRAMMB:  minFreeRAMMB,
+				MaxJobs:       maxJobs,
 			})
 		},
 	}
@@ -358,37 +347,72 @@ func newAgentCmd() *cobra.Command {
 
 	// Cross-platform OS service management (Windows Service / Linux systemd)
 	var svcName, svcDisplay, svcWorkDir string
+	var svcServerURL, svcAgentName, svcBrokerURL, svcBrokerToken, svcControlListen, svcAgentWorkDir string
+	var svcSlots int
+	var svcMaxCPU float64
+	var svcMinFreeRAMMB uint64
+	var svcTags, svcPathMaps []string
 	svcCmd := &cobra.Command{
 		Use:       "service <install|uninstall|start|stop|restart|status>",
 		Short:     "Install or manage the DeskCI agent as a Windows Service or Linux systemd unit",
 		Args:      cobra.ExactArgs(1),
 		ValidArgs: []string{"install", "uninstall", "start", "stop", "restart", "status"},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// Load deskci.config.yml from --working-dir (or current working directory)
+			// so `service install` embeds the resolved `agent run --broker ...` or `--server ...`
+			// arguments into the OS service binary path.
+			cfgDir := svcWorkDir
+			if cfgDir == "" {
+				cfgDir, _ = os.Getwd()
+			}
+			if cfgDir != "" {
+				fileCfg, err := config.LoadFromDir(cfgDir)
+				if err != nil {
+					return err
+				}
+				if fileCfg != nil {
+					applyAgentConfig(cmd, fileCfg, &svcServerURL, &svcAgentName, &svcSlots, &svcTags, &svcPathMaps, &svcAgentWorkDir, &svcBrokerURL, &svcBrokerToken, &svcControlListen, &svcMaxCPU, &svcMinFreeRAMMB)
+					log.Printf("Loaded config from %s", fileCfg.SourcePath)
+				}
+			}
+			if svcBrokerToken == "" && !cmd.Flags().Changed("token") {
+				svcBrokerToken = os.Getenv("DESKCI_BROKER_TOKEN")
+			}
 			cfg := agent.Config{
-				ServerURL: serverURL,
-				Name:      name,
-				Slots:     slots,
-				Tags:      tags,
-				PathMaps:  parsePathMaps(pathMaps),
-				WorkDir:   workDir,
+				ServerURL:     svcServerURL,
+				Name:          svcAgentName,
+				Slots:         svcSlots,
+				Tags:          svcTags,
+				PathMaps:      parsePathMaps(svcPathMaps),
+				WorkDir:       svcAgentWorkDir,
+				BrokerURL:     svcBrokerURL,
+				Token:         svcBrokerToken,
+				ControlListen: svcControlListen,
+				MaxCPU:        svcMaxCPU,
+				MinFreeRAMMB:  svcMinFreeRAMMB,
 			}
 			msg, err := agent.ControlService(strings.ToLower(args[0]), cfg, svcName, svcDisplay, svcWorkDir)
 			if err != nil {
 				return err
 			}
-			fmt.Printf("Service %s: %s\n", svcNameOrDefault(svcName, name), msg)
+			fmt.Printf("Service %s: %s\n", svcNameOrDefault(svcName, svcAgentName), msg)
 			return nil
 		},
 	}
 	svcCmd.Flags().StringVar(&svcName, "service-name", "", "OS service name (default deskci-agent-<name>)")
 	svcCmd.Flags().StringVar(&svcDisplay, "display-name", "", "OS service display name")
 	svcCmd.Flags().StringVar(&svcWorkDir, "working-dir", "", "Startup/working directory for the service (loads deskci.config.yml if present)")
-	svcCmd.Flags().StringVarP(&serverURL, "server", "s", "http://127.0.0.1:5050", "Orchestrator server URL")
-	svcCmd.Flags().StringVarP(&name, "name", "n", "", "Display name for this agent")
-	svcCmd.Flags().IntVar(&slots, "slots", 2, "Concurrent job slots on this agent")
-	svcCmd.Flags().StringSliceVar(&tags, "tags", nil, "Capability tags (e.g. vs2022,dotnet10,biztalk)")
-	svcCmd.Flags().StringSliceVar(&pathMaps, "path-map", nil, "Path prefix rewrite for WSL/Linux (e.g. C:\\TFS=/mnt/c/TFS)")
-	svcCmd.Flags().StringVar(&workDir, "work-dir", "", "Optional opt-in base directory for synced job workspaces (default: OS temp dir)")
+	svcCmd.Flags().StringVarP(&svcServerURL, "server", "s", "http://127.0.0.1:5050", "Orchestrator server URL")
+	svcCmd.Flags().StringVar(&svcBrokerURL, "broker", "", "Shared DeskCI broker URL to register as a pool worker")
+	svcCmd.Flags().StringVar(&svcBrokerToken, "token", "", "Shared broker auth token (fallback env: DESKCI_BROKER_TOKEN)")
+	svcCmd.Flags().StringVar(&svcControlListen, "control-listen", "127.0.0.1:5077", "Localhost control API address for pause/resume/evict")
+	svcCmd.Flags().Float64Var(&svcMaxCPU, "max-cpu", 70, "Auto-pause accepting borrowed pool jobs above this CPU %")
+	svcCmd.Flags().Uint64Var(&svcMinFreeRAMMB, "min-free-ram-mb", 2048, "Auto-pause accepting borrowed pool jobs below this free RAM (MB)")
+	svcCmd.Flags().StringVarP(&svcAgentName, "name", "n", "", "Display name for this agent")
+	svcCmd.Flags().IntVar(&svcSlots, "slots", 2, "Concurrent job slots on this agent")
+	svcCmd.Flags().StringSliceVar(&svcTags, "tags", nil, "Capability tags (e.g. vs2022,dotnet10,biztalk)")
+	svcCmd.Flags().StringSliceVar(&svcPathMaps, "path-map", nil, "Path prefix rewrite for WSL/Linux (e.g. C:\\TFS=/mnt/c/TFS)")
+	svcCmd.Flags().StringVar(&svcAgentWorkDir, "work-dir", "", "Optional opt-in base directory for synced job workspaces (default: OS temp dir)")
 
 	agentCmd.AddCommand(runCmd, svcCmd, pauseCmd, resumeCmd, evictCmd, statusCmd)
 	return agentCmd

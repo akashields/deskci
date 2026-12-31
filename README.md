@@ -92,7 +92,7 @@ To run multiple Windows services (or processes) from the same `deskci.exe` with 
   deskci agent service install --service-name deskci-agent-a --working-dir C:\deskci\services\agent-a
   deskci agent service install --service-name deskci-agent-b --working-dir C:\deskci\services\agent-b
   ```
-  When `deskci.config.yml` is present in `--working-dir`, DeskCI registers the service with just `agent run`, so editing the config file and restarting the service takes effect immediately without reinstalling.
+  When `deskci.config.yml` is present in `--working-dir`, `service install` reads its `agent` section and embeds the explicit `agent run --broker ...` or `agent run --server ...` flags into the Windows Service binary path so broker workers always launch as shared pool workers.
 - See **Section 13** of [docs/yaml-reference.md](docs/yaml-reference.md) for the full `deskci.config.yml` schema and example.
 
 ### PowerShell Alias & Tab Completion

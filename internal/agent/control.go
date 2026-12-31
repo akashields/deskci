@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -48,7 +50,15 @@ func NewPoolWorker(cfg PoolConfig) *PoolWorker {
 		cfg.ControlListen = "127.0.0.1:5077"
 	}
 	host, _ := os.Hostname()
-	id := uuid.NewString()[:8]
+	var id string
+	if cfg.Name != "" {
+		// Stable deterministic ID per host+name so restarting a service reuses the same identity
+		// and separate working dirs/names get distinct identities.
+		sum := sha256.Sum256([]byte(strings.ToLower(host + ":" + cfg.Name + ":pool")))
+		id = hex.EncodeToString(sum[:4])
+	} else {
+		id = uuid.NewString()[:8]
+	}
 	if cfg.Name == "" {
 		cfg.Name = fmt.Sprintf("%s-pool-%s", host, id[:4])
 	}

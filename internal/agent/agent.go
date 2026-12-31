@@ -29,6 +29,13 @@ type Config struct {
 	PathMaps  []runner.PathMapping
 	WorkDir   string // Optional opt-in base dir for synced job workspaces (default <temp>/deskci-src/)
 	Quiet     bool
+	// Pool worker fields (when BrokerURL is set, the agent runs as a shared broker worker
+	// instead of a regular orchestrator agent).
+	BrokerURL     string
+	Token         string
+	ControlListen string
+	MaxCPU        float64
+	MinFreeRAMMB  uint64
 	// MaxJobs > 0 disconnects automatically after executing that many jobs (used for temporary broker leases).
 	MaxJobs   int
 	doneCount int
