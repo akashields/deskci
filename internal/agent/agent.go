@@ -136,6 +136,7 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 		Slots:        a.cfg.Slots,
 		Tags:         tags,
 		Capabilities: caps,
+		Ephemeral:    a.cfg.MaxJobs > 0,
 	}); err != nil {
 		return err
 	}

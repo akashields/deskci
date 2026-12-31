@@ -720,3 +720,90 @@ deskci agent run `
 | `POST /api/broker/workers/{id}/heartbeat` | HTTP heartbeat update (`busySlots`, `cpuPct`, `freeRamMB`, `paused`). |
 | `POST /api/broker/workers/{id}/pause` | Pauses (`{"paused": true, "durationMinutes": 60}`) or resumes (`{"paused": false}`) a worker. |
 | `POST /api/broker/lease` | Matches an eligible worker for `{ orchestratorUrl, runId, jobId, demands }` and sends a `ConnectDirective`. |
+
+---
+
+## 13. Startup Configuration File (`deskci.config.yml`) & Multiple Windows Services
+
+To run **multiple Windows services** (or standalone processes) using the **same `deskci.exe`** with different settings, place a **`deskci.config.yml`** (or `deskci.config.yaml`) file in each service's **working (startup) directory**.
+
+> **Why not `deskci.yml`?** `deskci.yml` is reserved for **pipeline** definitions. Using `deskci.config.yml` avoids collisions when launching `deskci` inside a source repository.
+
+### Precedence Rules
+1. **Explicit CLI flags** (e.g., `--server`, `--slots`, `--listen`, `--token`) — **highest priority**
+2. **`deskci.config.yml`** in the working (startup) directory
+3. **Environment variables** (`DESKCI_HOME`, `DESKCI_PIPELINES_DIR`, `DESKCI_BROKER_TOKEN`) — **do NOT override `deskci.config.yml`**
+4. **Built-in defaults**
+
+### Log Redirection (NSSM-Style `stdoutLog` / `stderrLog`)
+If `stdoutLog` and/or `stderrLog` are set, DeskCI creates parent directories as needed, opens the files in append mode, and redirects `os.Stdout`, `os.Stderr`, and Go's standard `log` output. Relative paths resolve relative to the directory containing `deskci.config.yml`. Setting both to the same file shares a single file handle.
+
+### Full Example (`deskci.config.yml`)
+```yaml
+# Optional stdout/stderr capture (relative paths resolve from this file's directory)
+stdoutLog: logs/stdout.log
+stderrLog: logs/stderr.log
+
+# Settings for `deskci agent run`
+agent:
+  name: build-agent-1
+  server: http://orchestrator:5050
+  slots: 4
+  tags: [vs2022, dotnet10]
+  pathMaps:
+    - C:\src=/mnt/c/src
+  # Or register as a shared pool worker via `deskci broker`:
+  # broker: http://deskci-broker:5060
+  # token: my-shared-secret
+  # controlListen: 127.0.0.1:5077
+  # maxCpu: 70
+  # minFreeRamMb: 2048
+
+# Settings for `deskci server`
+server:
+  listen: 0.0.0.0:5050
+  dataDir: ./data
+  pipelinesDir: ./pipelines
+  workspace: C:\src
+  file: deskci.yml
+
+# Settings for `deskci up`
+up:
+  listen: 127.0.0.1:5050
+  workers: 4
+  dataDir: ./data
+  pipelinesDir: ./pipelines
+  workspace: C:\src
+  file: deskci.yml
+  tags: [local]
+  open: false
+  run: false
+  wslDistro: ""
+  wslSlots: 2
+  wslBinary: ""
+  wslPathMaps: []
+
+# Settings for `deskci broker`
+broker:
+  listen: 0.0.0.0:5060
+  token: my-shared-secret
+```
+
+### Installing Multiple Windows Services Sharing One `deskci.exe`
+Create one startup folder per service, each with its own `deskci.config.yml`:
+```text
+C:\deskci\deskci.exe
+C:\deskci\services\agent-a\deskci.config.yml
+C:\deskci\services\agent-b\deskci.config.yml
+```
+
+Install each service using `--working-dir` (no NSSM required):
+```powershell
+deskci agent service install --service-name deskci-agent-a --display-name "DeskCI Agent A" --working-dir C:\deskci\services\agent-a
+deskci agent service install --service-name deskci-agent-b --display-name "DeskCI Agent B" --working-dir C:\deskci\services\agent-b
+
+deskci agent service start --service-name deskci-agent-a
+deskci agent service start --service-name deskci-agent-b
+```
+
+When `deskci.config.yml` exists in `--working-dir`, DeskCI registers the service with minimal arguments (`agent run`), so you can edit `deskci.config.yml` and simply restart the service to apply changes—no reinstall needed.

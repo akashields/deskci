@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
+	"github.com/akashields/deskci/internal/config"
 	"github.com/kardianos/service"
 )
 
@@ -38,7 +40,7 @@ func (p *serviceProgram) Stop(s service.Service) error {
 	return nil
 }
 
-func newAgentService(cfg Config, svcName, displayName string) (service.Service, error) {
+func newAgentService(cfg Config, svcName, displayName, workingDir string) (service.Service, error) {
 	if svcName == "" {
 		if cfg.Name != "" {
 			svcName = "deskci-agent-" + cfg.Name
@@ -49,21 +51,35 @@ func newAgentService(cfg Config, svcName, displayName string) (service.Service, 
 	if displayName == "" {
 		displayName = "DeskCI Build Agent (" + svcName + ")"
 	}
-	args := []string{"agent", "run", "--server", cfg.ServerURL, "--slots", fmt.Sprintf("%d", cfg.Slots)}
-	if cfg.Name != "" {
-		args = append(args, "--name", cfg.Name)
+	if workingDir != "" {
+		if abs, err := filepath.Abs(workingDir); err == nil {
+			workingDir = abs
+		}
 	}
-	for _, t := range cfg.Tags {
-		args = append(args, "--tags", t)
-	}
-	for _, pm := range cfg.PathMaps {
-		args = append(args, "--path-map", pm.From+"="+pm.To)
+
+	var args []string
+	if workingDir != "" && config.HasConfigFile(workingDir) {
+		// Config-driven service: read settings from deskci.config.yml in WorkingDirectory
+		// so editing the file and restarting the service takes effect without reinstalling.
+		args = []string{"agent", "run"}
+	} else {
+		args = []string{"agent", "run", "--server", cfg.ServerURL, "--slots", fmt.Sprintf("%d", cfg.Slots)}
+		if cfg.Name != "" {
+			args = append(args, "--name", cfg.Name)
+		}
+		for _, t := range cfg.Tags {
+			args = append(args, "--tags", t)
+		}
+		for _, pm := range cfg.PathMaps {
+			args = append(args, "--path-map", pm.From+"="+pm.To)
+		}
 	}
 	svcCfg := &service.Config{
-		Name:        svcName,
-		DisplayName: displayName,
-		Description: "DeskCI distributed local build agent.",
-		Arguments:   args,
+		Name:             svcName,
+		DisplayName:      displayName,
+		Description:      "DeskCI distributed local build agent.",
+		WorkingDirectory: workingDir,
+		Arguments:        args,
 	}
 	prg := &serviceProgram{cfg: cfg}
 	return service.New(prg, svcCfg)
@@ -73,7 +89,7 @@ func newAgentService(cfg Config, svcName, displayName string) (service.Service, 
 // Windows SCM or systemd; otherwise runs normally with Ctrl+C signal handling.
 func RunAsServiceIfManaged(cfg Config) error {
 	if !service.Interactive() {
-		s, err := newAgentService(cfg, "", "")
+		s, err := newAgentService(cfg, "", "", "")
 		if err == nil {
 			return s.Run()
 		}
@@ -85,8 +101,8 @@ func RunAsServiceIfManaged(cfg Config) error {
 }
 
 // ControlService performs install, uninstall, start, stop, or status on the OS service.
-func ControlService(action string, cfg Config, svcName, displayName string) (string, error) {
-	s, err := newAgentService(cfg, svcName, displayName)
+func ControlService(action string, cfg Config, svcName, displayName, workingDir string) (string, error) {
+	s, err := newAgentService(cfg, svcName, displayName, workingDir)
 	if err != nil {
 		return "", err
 	}

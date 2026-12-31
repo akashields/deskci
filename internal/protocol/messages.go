@@ -41,6 +41,7 @@ type RegisterPayload struct {
 	Slots        int               `json:"slots"`
 	Tags         []string          `json:"tags"`
 	Capabilities map[string]string `json:"capabilities"`
+	Ephemeral    bool              `json:"ephemeral,omitempty"`
 }
 
 type RegisteredPayload struct {

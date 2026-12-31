@@ -147,3 +147,71 @@ stages:
 		t.Fatalf("expected full success after retry, got status=%s counts=%+v", rec.Status, rec.JobCounts)
 	}
 }
+
+func TestEphemeralAgentAutoCleanup(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	eng := NewEngine(st, "http://127.0.0.1:5050", "", dir)
+	sender := &mockSender{}
+
+	// Subscribe to UI events to verify agent_removed vs agent_updated
+	ch := eng.Subscribe("")
+	defer eng.Unsubscribe(ch)
+
+	eng.RegisterAgent(sender, protocol.RegisterPayload{
+		AgentID: "perm-1", Name: "persistent-host", OS: "windows", Arch: "amd64", Slots: 2, Ephemeral: false,
+	})
+	eng.RegisterAgent(sender, protocol.RegisterPayload{
+		AgentID: "eph-1", Name: "pool-worker", OS: "windows", Arch: "amd64", Slots: 1, Ephemeral: true,
+	})
+
+	agents, err := st.ListAgents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agents) != 2 {
+		t.Fatalf("expected 2 online agents, got %d", len(agents))
+	}
+
+	eng.UnregisterAgent("eph-1")
+	eng.UnregisterAgent("perm-1")
+
+	agents, err = st.ListAgents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agents) != 1 || agents[0].ID != "perm-1" || agents[0].Status != "offline" {
+		t.Fatalf("expected only persistent offline agent perm-1, got %+v", agents)
+	}
+
+	var sawRemoved, sawPermOffline bool
+	for {
+		select {
+		case evt := <-ch:
+			if evt.Type == "agent_removed" {
+				if m, ok := evt.Data.(map[string]string); ok && m["id"] == "eph-1" {
+					sawRemoved = true
+				}
+			}
+			if evt.Type == "agent_updated" {
+				if a, ok := evt.Data.(store.AgentRecord); ok && a.ID == "perm-1" && a.Status == "offline" {
+					sawPermOffline = true
+				}
+			}
+		default:
+			goto done
+		}
+	}
+done:
+	if !sawRemoved {
+		t.Fatalf("expected agent_removed event for eph-1")
+	}
+	if !sawPermOffline {
+		t.Fatalf("expected agent_updated offline event for perm-1")
+	}
+}

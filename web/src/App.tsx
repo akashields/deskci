@@ -216,6 +216,9 @@ export default function App() {
             const exists = prev.some((x) => x.id === ag.id);
             return exists ? prev.map((x) => (x.id === ag.id ? ag : x)) : [ag, ...prev];
           });
+        } else if (evt.type === 'agent_removed') {
+          const { id } = evt.data as { id: string };
+          setAgents((prev) => prev.filter((x) => x.id !== id));
         } else if (evt.type === 'locks_updated') {
           setLocks(evt.data as LockSnapshot[]);
         }
@@ -231,6 +234,7 @@ export default function App() {
       'step_updated',
       'log_batch',
       'agent_updated',
+      'agent_removed',
       'locks_updated',
     ];
     types.forEach((t) => es.addEventListener(t, onEvent));

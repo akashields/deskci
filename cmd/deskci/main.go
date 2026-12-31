@@ -20,6 +20,7 @@ import (
 
 	"github.com/akashields/deskci/internal/agent"
 	"github.com/akashields/deskci/internal/broker"
+	"github.com/akashields/deskci/internal/config"
 	"github.com/akashields/deskci/internal/pipeline"
 	"github.com/akashields/deskci/internal/protocol"
 	"github.com/akashields/deskci/internal/runner"
@@ -65,6 +66,16 @@ func newUpCmd() *cobra.Command {
 		Use:   "up",
 		Short: "Start orchestrator + local worker agent + Web UI in one command",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			fileCfg, cleanupLogs, err := loadConfigWithLogs()
+			if err != nil {
+				return err
+			}
+			defer cleanupLogs()
+			var cfgHasPaths bool
+			if fileCfg != nil {
+				cfgHasPaths = applyUpConfig(cmd, fileCfg, &file, &pipelinesDir, &workspace, &dataDir, &listen, &workers, &tags, &openBrowser, &autoRun, &wslDistro, &wslSlots, &wslBinary, &wslPathMaps)
+				log.Printf("Loaded config from %s", fileCfg.SourcePath)
+			}
 			if dataDir == "" {
 				dataDir = defaultDeskCIHome()
 			}
@@ -75,10 +86,10 @@ func newUpCmd() *cobra.Command {
 			}
 			defer st.Close()
 
-			if pipelinesDir == "" {
+			if pipelinesDir == "" && !cfgHasPaths {
 				pipelinesDir = os.Getenv("DESKCI_PIPELINES_DIR")
 			}
-			file, pipelinesDir, workspace = initStartupPaths(cmd, st, dataDir, file, pipelinesDir, workspace)
+			file, pipelinesDir, workspace = initStartupPaths(cmd, st, dataDir, file, pipelinesDir, workspace, cfgHasPaths)
 
 			serverURL := "http://" + normalizeClientHost(listen)
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
@@ -162,6 +173,16 @@ func newServerCmd() *cobra.Command {
 		Use:   "server",
 		Short: "Run the standalone DeskCI orchestrator server & Web UI",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			fileCfg, cleanupLogs, err := loadConfigWithLogs()
+			if err != nil {
+				return err
+			}
+			defer cleanupLogs()
+			var cfgHasPaths bool
+			if fileCfg != nil {
+				cfgHasPaths = applyServerConfig(cmd, fileCfg, &file, &pipelinesDir, &workspace, &dataDir, &listen)
+				log.Printf("Loaded config from %s", fileCfg.SourcePath)
+			}
 			if dataDir == "" {
 				dataDir = defaultDeskCIHome()
 			}
@@ -172,10 +193,10 @@ func newServerCmd() *cobra.Command {
 			}
 			defer st.Close()
 
-			if pipelinesDir == "" {
+			if pipelinesDir == "" && !cfgHasPaths {
 				pipelinesDir = os.Getenv("DESKCI_PIPELINES_DIR")
 			}
-			file, pipelinesDir, workspace = initStartupPaths(cmd, st, dataDir, file, pipelinesDir, workspace)
+			file, pipelinesDir, workspace = initStartupPaths(cmd, st, dataDir, file, pipelinesDir, workspace, cfgHasPaths)
 
 			serverURL := "http://" + normalizeClientHost(listen)
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
@@ -227,6 +248,18 @@ func newAgentCmd() *cobra.Command {
 		Use:   "run",
 		Short: "Connect an agent to a DeskCI orchestrator (or shared broker pool) and execute jobs",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			fileCfg, cleanupLogs, err := loadConfigWithLogs()
+			if err != nil {
+				return err
+			}
+			defer cleanupLogs()
+			if fileCfg != nil {
+				applyAgentConfig(cmd, fileCfg, &serverURL, &name, &slots, &tags, &pathMaps, &brokerURL, &brokerToken, &controlListen, &maxCPU, &minFreeRAMMB)
+				log.Printf("Loaded config from %s", fileCfg.SourcePath)
+			}
+			if brokerToken == "" && !cmd.Flags().Changed("token") {
+				brokerToken = os.Getenv("DESKCI_BROKER_TOKEN")
+			}
 			if strings.TrimSpace(brokerURL) != "" {
 				ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 				defer stop()
@@ -254,7 +287,7 @@ func newAgentCmd() *cobra.Command {
 
 	runCmd.Flags().StringVarP(&serverURL, "server", "s", "http://127.0.0.1:5050", "Orchestrator server URL")
 	runCmd.Flags().StringVar(&brokerURL, "broker", "", "Shared DeskCI broker URL to register as a pool worker (e.g. http://deskci-broker:5060)")
-	runCmd.Flags().StringVar(&brokerToken, "token", os.Getenv("DESKCI_BROKER_TOKEN"), "Shared broker auth token (env: DESKCI_BROKER_TOKEN)")
+	runCmd.Flags().StringVar(&brokerToken, "token", "", "Shared broker auth token (fallback env: DESKCI_BROKER_TOKEN)")
 	runCmd.Flags().StringVar(&controlListen, "control-listen", "127.0.0.1:5077", "Localhost control API address for pause/resume/evict")
 	runCmd.Flags().Float64Var(&maxCPU, "max-cpu", 70, "Auto-pause accepting borrowed pool jobs above this CPU %")
 	runCmd.Flags().Uint64Var(&minFreeRAMMB, "min-free-ram-mb", 2048, "Auto-pause accepting borrowed pool jobs below this free RAM (MB)")
@@ -319,7 +352,7 @@ func newAgentCmd() *cobra.Command {
 	statusCmd.Flags().StringVar(&controlListen, "control-listen", "127.0.0.1:5077", "Local agent control API address")
 
 	// Cross-platform OS service management (Windows Service / Linux systemd)
-	var svcName, svcDisplay string
+	var svcName, svcDisplay, svcWorkDir string
 	svcCmd := &cobra.Command{
 		Use:       "service <install|uninstall|start|stop|restart|status>",
 		Short:     "Install or manage the DeskCI agent as a Windows Service or Linux systemd unit",
@@ -333,7 +366,7 @@ func newAgentCmd() *cobra.Command {
 				Tags:      tags,
 				PathMaps:  parsePathMaps(pathMaps),
 			}
-			msg, err := agent.ControlService(strings.ToLower(args[0]), cfg, svcName, svcDisplay)
+			msg, err := agent.ControlService(strings.ToLower(args[0]), cfg, svcName, svcDisplay, svcWorkDir)
 			if err != nil {
 				return err
 			}
@@ -343,6 +376,7 @@ func newAgentCmd() *cobra.Command {
 	}
 	svcCmd.Flags().StringVar(&svcName, "service-name", "", "OS service name (default deskci-agent-<name>)")
 	svcCmd.Flags().StringVar(&svcDisplay, "display-name", "", "OS service display name")
+	svcCmd.Flags().StringVar(&svcWorkDir, "working-dir", "", "Startup/working directory for the service (loads deskci.config.yml if present)")
 	svcCmd.Flags().StringVarP(&serverURL, "server", "s", "http://127.0.0.1:5050", "Orchestrator server URL")
 	svcCmd.Flags().StringVarP(&name, "name", "n", "", "Display name for this agent")
 	svcCmd.Flags().IntVar(&slots, "slots", 2, "Concurrent job slots on this agent")
@@ -359,13 +393,30 @@ func newBrokerCmd() *cobra.Command {
 		Use:   "broker",
 		Short: "Run the lightweight DeskCI registration/pool broker (for sharing idle dev workers)",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			fileCfg, cleanupLogs, err := loadConfigWithLogs()
+			if err != nil {
+				return err
+			}
+			defer cleanupLogs()
+			if fileCfg != nil {
+				if !cmd.Flags().Changed("listen") && fileCfg.Broker.Listen != "" {
+					listen = fileCfg.Broker.Listen
+				}
+				if !cmd.Flags().Changed("token") && fileCfg.Broker.Token != "" {
+					token = fileCfg.Broker.Token
+				}
+				log.Printf("Loaded config from %s", fileCfg.SourcePath)
+			}
+			if token == "" && !cmd.Flags().Changed("token") {
+				token = os.Getenv("DESKCI_BROKER_TOKEN")
+			}
 			srv := broker.NewServer(token)
 			log.Printf("DeskCI Pool Broker listening on http://%s (auth=%v)", listen, strings.TrimSpace(token) != "")
 			return http.ListenAndServe(listen, srv.Handler())
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", "0.0.0.0:5060", "HTTP listen address")
-	cmd.Flags().StringVar(&token, "token", os.Getenv("DESKCI_BROKER_TOKEN"), "Shared pre-shared token (env: DESKCI_BROKER_TOKEN)")
+	cmd.Flags().StringVar(&token, "token", "", "Shared pre-shared token (fallback env: DESKCI_BROKER_TOKEN)")
 	return cmd
 }
 
@@ -579,9 +630,9 @@ func watchRun(serverURL, runID string) error {
 //   3. A deskci.yml sitting directly in the current working directory
 //   4. Interactive first-run prompt (when running in a TTY) — never silently
 //      assumes an unrelated shell directory like F:\Tools\Terminal!
-func initStartupPaths(cmd *cobra.Command, st *store.Store, dataDir, file, pipelinesDir, workspace string) (string, string, string) {
+func initStartupPaths(cmd *cobra.Command, st *store.Store, dataDir, file, pipelinesDir, workspace string, cfgHasPaths bool) (string, string, string) {
 	explicitFile := cmd.Flags().Changed("file")
-	explicitPipelines := cmd.Flags().Changed("pipelines-dir") || os.Getenv("DESKCI_PIPELINES_DIR") != ""
+	explicitPipelines := cmd.Flags().Changed("pipelines-dir") || (!cfgHasPaths && os.Getenv("DESKCI_PIPELINES_DIR") != "")
 	explicitWS := cmd.Flags().Changed("workspace")
 
 	// Check persisted central pipelines root (defaults to ~/.deskci/pipelines)
@@ -592,8 +643,8 @@ func initStartupPaths(cmd *cobra.Command, st *store.Store, dataDir, file, pipeli
 		defaultManagedRoot = filepath.Join(dataDir, "pipelines")
 	}
 
-	// If explicit flags were passed, resolve them cleanly
-	if explicitFile || explicitPipelines || explicitWS {
+	// If explicit flags or config-file paths were provided, resolve them cleanly
+	if explicitFile || explicitPipelines || explicitWS || cfgHasPaths {
 		if pipelinesDir != "" {
 			pipelinesDir, _ = filepath.Abs(pipelinesDir)
 			_ = os.MkdirAll(pipelinesDir, 0o755)
@@ -640,6 +691,151 @@ func defaultDeskCIHome() string {
 	}
 	wd, _ := os.Getwd()
 	return filepath.Join(wd, ".deskci")
+}
+
+func loadConfigWithLogs() (*config.FileConfig, func(), error) {
+	cfg, err := config.LoadFromWorkingDir()
+	if err != nil {
+		return nil, func() {}, err
+	}
+	if cfg == nil {
+		return nil, func() {}, nil
+	}
+	cleanup, err := config.SetupLogRedirection(cfg)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	return cfg, cleanup, nil
+}
+
+func applyUpConfig(
+	cmd *cobra.Command,
+	cfg *config.FileConfig,
+	file, pipelinesDir, workspace, dataDir, listen *string,
+	workers *int,
+	tags *[]string,
+	openBrowser, autoRun *bool,
+	wslDistro *string,
+	wslSlots *int,
+	wslBinary *string,
+	wslPathMaps *[]string,
+) bool {
+	u := cfg.Up
+	var hasPaths bool
+	if !cmd.Flags().Changed("file") && u.File != "" {
+		*file = config.ResolvePath(cfg.SourceDir, u.File)
+		hasPaths = true
+	}
+	if !cmd.Flags().Changed("pipelines-dir") && u.PipelinesDir != "" {
+		*pipelinesDir = config.ResolvePath(cfg.SourceDir, u.PipelinesDir)
+		hasPaths = true
+	}
+	if !cmd.Flags().Changed("workspace") && u.Workspace != "" {
+		*workspace = config.ResolvePath(cfg.SourceDir, u.Workspace)
+		hasPaths = true
+	}
+	if !cmd.Flags().Changed("data") && u.DataDir != "" {
+		*dataDir = config.ResolvePath(cfg.SourceDir, u.DataDir)
+	}
+	if !cmd.Flags().Changed("listen") && u.Listen != "" {
+		*listen = u.Listen
+	}
+	if !cmd.Flags().Changed("workers") && u.Workers != nil {
+		*workers = *u.Workers
+	}
+	if !cmd.Flags().Changed("tags") && len(u.Tags) > 0 {
+		*tags = u.Tags
+	}
+	if !cmd.Flags().Changed("open") && u.Open != nil {
+		*openBrowser = *u.Open
+	}
+	if !cmd.Flags().Changed("run") && u.Run != nil {
+		*autoRun = *u.Run
+	}
+	if !cmd.Flags().Changed("wsl-distro") && u.WSLDistro != "" {
+		*wslDistro = u.WSLDistro
+	}
+	if !cmd.Flags().Changed("wsl-slots") && u.WSLSlots != nil {
+		*wslSlots = *u.WSLSlots
+	}
+	if !cmd.Flags().Changed("wsl-binary") && u.WSLBinary != "" {
+		*wslBinary = config.ResolvePath(cfg.SourceDir, u.WSLBinary)
+	}
+	if !cmd.Flags().Changed("wsl-path-map") && len(u.WSLPathMaps) > 0 {
+		*wslPathMaps = u.WSLPathMaps
+	}
+	return hasPaths
+}
+
+func applyServerConfig(
+	cmd *cobra.Command,
+	cfg *config.FileConfig,
+	file, pipelinesDir, workspace, dataDir, listen *string,
+) bool {
+	s := cfg.Server
+	var hasPaths bool
+	if !cmd.Flags().Changed("file") && s.File != "" {
+		*file = config.ResolvePath(cfg.SourceDir, s.File)
+		hasPaths = true
+	}
+	if !cmd.Flags().Changed("pipelines-dir") && s.PipelinesDir != "" {
+		*pipelinesDir = config.ResolvePath(cfg.SourceDir, s.PipelinesDir)
+		hasPaths = true
+	}
+	if !cmd.Flags().Changed("workspace") && s.Workspace != "" {
+		*workspace = config.ResolvePath(cfg.SourceDir, s.Workspace)
+		hasPaths = true
+	}
+	if !cmd.Flags().Changed("data") && s.DataDir != "" {
+		*dataDir = config.ResolvePath(cfg.SourceDir, s.DataDir)
+	}
+	if !cmd.Flags().Changed("listen") && s.Listen != "" {
+		*listen = s.Listen
+	}
+	return hasPaths
+}
+
+func applyAgentConfig(
+	cmd *cobra.Command,
+	cfg *config.FileConfig,
+	serverURL, name *string,
+	slots *int,
+	tags, pathMaps *[]string,
+	brokerURL, brokerToken, controlListen *string,
+	maxCPU *float64,
+	minFreeRAMMB *uint64,
+) {
+	a := cfg.Agent
+	if !cmd.Flags().Changed("server") && a.Server != "" {
+		*serverURL = a.Server
+	}
+	if !cmd.Flags().Changed("name") && a.Name != "" {
+		*name = a.Name
+	}
+	if !cmd.Flags().Changed("slots") && a.Slots != nil {
+		*slots = *a.Slots
+	}
+	if !cmd.Flags().Changed("tags") && len(a.Tags) > 0 {
+		*tags = a.Tags
+	}
+	if !cmd.Flags().Changed("path-map") && len(a.PathMaps) > 0 {
+		*pathMaps = a.PathMaps
+	}
+	if !cmd.Flags().Changed("broker") && a.Broker != "" {
+		*brokerURL = a.Broker
+	}
+	if !cmd.Flags().Changed("token") && a.Token != "" {
+		*brokerToken = a.Token
+	}
+	if !cmd.Flags().Changed("control-listen") && a.ControlListen != "" {
+		*controlListen = a.ControlListen
+	}
+	if !cmd.Flags().Changed("max-cpu") && a.MaxCPU != nil {
+		*maxCPU = *a.MaxCPU
+	}
+	if !cmd.Flags().Changed("min-free-ram-mb") && a.MinFreeRAMMB != nil {
+		*minFreeRAMMB = *a.MinFreeRAMMB
+	}
 }
 
 func resolveDefaultPipeline(file string) string {

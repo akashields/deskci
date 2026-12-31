@@ -18,7 +18,7 @@ Designed for large multi-solution .NET + Cake codebases (TFVC or Git), DeskCI de
   - **Pipelines**: Interactive DAG graph with **`By Stage` | `By Dependency`** toggle and status filters, Agent-slot Gantt timeline with **critical-path highlighting**, scrollable ANSI log drawer with `##vso[...]` & MSBuild error extraction, scoped `--target` / `--from` runs, **Delete** completed builds (`DELETE /api/runs/{id}`), **Retry Failed & Downstream**, **mid-run `Retry Job`**, and **step-level `Retry from step N`** (keeping the same `buildNumber`).
   - **Editor**: **CodeMirror 6** YAML editor (collapsible fold gutters, GitHub-Dark syntax highlighting, `Ctrl+F` search), **Outline** visual tree with **drag-and-drop reordering** and inline `Settings` / `Insert above` / `Insert below` / `+ New step` / `+ New job` links, comment-preserving **Matrix Table** spreadsheet editor, two-way **YAML Assistant** (`.sln`/`.slnx` Wizard, `dotnet`, `MSBuild`, `devenv`, Cake v6, Docker/Helm/kubectl, full Job/Stage forms), **Save & Commit** prompt, and **Live DAG Preview** (clicking any node — including `matrix:` rows — auto-switches to its defining file and highlights it).
   - **History**: Built-in Git revision timeline (`~/.deskci/.git`, or directly inside your custom **Central Pipelines Storage Root** when moved outside `~/.deskci`) filtered per pipeline or across all pipelines, unified `+`/`-` YAML diff viewer, and safe forward-commit **Restore to Snapshot** & **Undo Commit**.
-  - **Agents & Locks**: Real-time connected agent capabilities/tags, slot utilization, Drain/Resume controls, active lock holders, and the **Shared Worker Pool (`deskci broker`)** view with **Pause 1h / Resume** controls.
+  - **Agents & Locks**: Real-time connected agent capabilities/tags, slot utilization, Drain/Resume controls, **Clear Offline**, auto-cleanup of ephemeral broker-leased workers, active lock holders, and the **Shared Worker Pool (`deskci broker`)** view with **Pause 1h / Resume** controls.
   - **Docs**: Built-in searchable YAML syntax & multi-pipeline guide (also served as plain Markdown at `/llms.txt` and `/api/docs/markdown`).
   - **Settings**: Live configuration editor with native OS **Browse** pickers for paths & executables (`git.exe`, `devenv.exe`, `MSBuild.exe`, `docker`, `helm`, `kubectl`, **Broker URL / Token**), validation feedback, and saved-override reset.
 - **Standard Artifact Folders & Auto Local/Remote Transfer**: Pre-configured `$(DeskCI.PackagesDir)` (`nupkg`), `$(DeskCI.PublishDir)` (`publish`), and `$(DeskCI.ContentDir)` (`content`) subfolders, recursive directory `publish:` / `download:`, and automatic zero-copy local vs. HTTP remote transfer.
@@ -80,6 +80,20 @@ By default, DeskCI stores its database, logs, and managed pipeline configuration
 # Sideload the VS Code extension
 .\vscode-deskci\install.ps1
 ```
+
+### Convention-Based Startup Config (`deskci.config.yml`) & Multiple Windows Services
+
+To run multiple Windows services (or processes) from the same `deskci.exe` with different configs, place a **`deskci.config.yml`** in each service's startup (working) directory (`deskci.yml` remains reserved for pipeline definitions).
+
+- **Precedence:** explicit CLI flags > `deskci.config.yml` > environment variables (`DESKCI_HOME`, `DESKCI_PIPELINES_DIR`, `DESKCI_BROKER_TOKEN`) > built-in defaults.
+- **Log capture (NSSM-style):** set `stdoutLog` and/or `stderrLog` (relative paths resolve from the config file's directory; parent directories are created automatically and files are opened in append mode).
+- **Config-driven Windows Services:** pass `--working-dir` when installing:
+  ```powershell
+  deskci agent service install --service-name deskci-agent-a --working-dir C:\deskci\services\agent-a
+  deskci agent service install --service-name deskci-agent-b --working-dir C:\deskci\services\agent-b
+  ```
+  When `deskci.config.yml` is present in `--working-dir`, DeskCI registers the service with just `agent run`, so editing the config file and restarting the service takes effect immediately without reinstalling.
+- See **Section 13** of [docs/yaml-reference.md](docs/yaml-reference.md) for the full `deskci.config.yml` schema and example.
 
 ### PowerShell Alias & Tab Completion
 

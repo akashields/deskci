@@ -55,6 +55,7 @@ type connectedAgent struct {
 	record      store.AgentRecord
 	sender      AgentSender
 	activeSlots map[int]string // slotIndex -> "runID:jobID"
+	ephemeral   bool
 }
 
 type activeRun struct {
@@ -982,6 +983,7 @@ func (e *Engine) RegisterAgent(sender AgentSender, info protocol.RegisterPayload
 		record:      rec,
 		sender:      sender,
 		activeSlots: make(map[int]string),
+		ephemeral:   info.Ephemeral,
 	}
 	_ = e.store.UpsertAgent(&rec)
 	e.dispatchLocked()
@@ -1000,12 +1002,18 @@ func (e *Engine) UnregisterAgent(agentID string) {
 		e.mu.Unlock()
 		return
 	}
-	now := time.Now().UTC()
-	ag.record.Status = "offline"
-	ag.record.BusySlots = 0
-	ag.record.LastSeenAt = now
-	_ = e.store.UpsertAgent(&ag.record)
-	recCopy := ag.record
+	ephemeral := ag.ephemeral
+	var recCopy store.AgentRecord
+	if ephemeral {
+		_ = e.store.DeleteAgent(agentID)
+	} else {
+		now := time.Now().UTC()
+		ag.record.Status = "offline"
+		ag.record.BusySlots = 0
+		ag.record.LastSeenAt = now
+		_ = e.store.UpsertAgent(&ag.record)
+		recCopy = ag.record
+	}
 
 	// Fail any jobs currently assigned to this agent
 	var failedKeys []string
@@ -1029,7 +1037,11 @@ func (e *Engine) UnregisterAgent(agentID string) {
 	e.dispatchLocked()
 	e.mu.Unlock()
 
-	e.broadcast(protocol.UIEvent{Type: "agent_updated", Data: recCopy})
+	if ephemeral {
+		e.broadcast(protocol.UIEvent{Type: "agent_removed", Data: map[string]string{"id": agentID}})
+	} else {
+		e.broadcast(protocol.UIEvent{Type: "agent_updated", Data: recCopy})
+	}
 }
 
 func (e *Engine) HandleHeartbeat(hb protocol.HeartbeatPayload) {
