@@ -430,19 +430,37 @@ func (s *Server) handleGetJobLogs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, entries)
 }
 
-func (s *Server) artifactBaseDir(runID, name string) (string, error) {
+func (s *Server) artifactStoreDir(runID, name string) string {
+	return filepath.Join(s.store.DataDir(), "artifacts", runID, name)
+}
+
+func (s *Server) artifactCandidatePaths(runID, name, relPath string) ([]string, error) {
 	rec, err := s.store.GetRun(runID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if rec.ArtifactsDir != "" && (name == "" || name == "default" || name == "nupkg") {
-		return rec.ArtifactsDir, nil
+	var cands []string
+	// 1. Canonical per-run artifact store (never loses earlier packages when later jobs publish the feed)
+	if name != "" {
+		cands = append(cands, filepath.Join(s.artifactStoreDir(runID, name), relPath))
 	}
-	return filepath.Join(s.store.DataDir(), "artifacts", runID, name), nil
+	// 2. Fallback to the run's local ArtifactsDir for files written directly by build tools
+	if rec.ArtifactsDir != "" {
+		if name == "nupkg" {
+			cands = append(cands,
+				filepath.Join(rec.ArtifactsDir, "nupkg", relPath),
+				filepath.Join(rec.ArtifactsDir, relPath),
+			)
+		} else if name == "" || name == "default" {
+			cands = append(cands, filepath.Join(rec.ArtifactsDir, relPath))
+		}
+	}
+	return cands, nil
 }
 
 func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
+	filterName := strings.TrimSpace(r.URL.Query().Get("name"))
 	rec, err := s.store.GetRun(runID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "run not found")
@@ -453,57 +471,97 @@ func (s *Server) handleListArtifacts(w http.ResponseWriter, r *http.Request) {
 		Path string `json:"path"`
 		Size int64  `json:"size"`
 	}
-	var items []item
-
-	// Scan both local run ArtifactsDir and dataDir/artifacts/<runID>
-	roots := []struct{ label, dir string }{
-		{"artifacts", rec.ArtifactsDir},
-		{"store", filepath.Join(s.store.DataDir(), "artifacts", runID)},
-	}
+	items := []item{}
 	seen := map[string]bool{}
-	for _, root := range roots {
-		if root.dir == "" {
-			continue
+	addFile := func(artName, rel, fullPath string, d fs.DirEntry) {
+		rel = filepath.ToSlash(rel)
+		if rel == "" || rel == "." {
+			return
 		}
-		_ = filepath.WalkDir(root.dir, func(path string, d fs.DirEntry, err error) error {
+		key := artName + "\x00" + rel
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		info, _ := d.Info()
+		var sz int64
+		if info != nil {
+			sz = info.Size()
+		}
+		items = append(items, item{Name: artName, Path: rel, Size: sz})
+	}
+
+	walkRoot := func(artName, dir string, filter func(rel string) bool) {
+		if dir == "" {
+			return
+		}
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return nil
 			}
-			rel, _ := filepath.Rel(root.dir, path)
-			rel = filepath.ToSlash(rel)
-			if seen[rel] {
+			rel, err := filepath.Rel(dir, path)
+			if err != nil {
 				return nil
 			}
-			seen[rel] = true
-			info, _ := d.Info()
-			var sz int64
-			if info != nil {
-				sz = info.Size()
+			rel = filepath.ToSlash(rel)
+			if filter != nil && !filter(rel) {
+				return nil
 			}
-			items = append(items, item{Name: root.label, Path: rel, Size: sz})
+			addFile(artName, rel, path, d)
 			return nil
 		})
 	}
-	if items == nil {
-		items = []item{}
+
+	if filterName != "" {
+		// 1. Always list the canonical per-run store for this exact artifact name first
+		walkRoot(filterName, s.artifactStoreDir(runID, filterName), nil)
+		// 2. Include local feed fallbacks for nupkg / default
+		if filterName == "nupkg" && rec.ArtifactsDir != "" {
+			walkRoot("nupkg", filepath.Join(rec.ArtifactsDir, "nupkg"), nil)
+			walkRoot("nupkg", rec.ArtifactsDir, func(rel string) bool {
+				return !strings.Contains(rel, "/") && strings.HasSuffix(strings.ToLower(rel), ".nupkg")
+			})
+		} else if filterName == "default" && rec.ArtifactsDir != "" {
+			walkRoot("default", rec.ArtifactsDir, nil)
+		}
+	} else {
+		// Unfiltered list: list every named folder inside dataDir/artifacts/<runID>
+		storeRoot := filepath.Join(s.store.DataDir(), "artifacts", runID)
+		if entries, err := os.ReadDir(storeRoot); err == nil {
+			for _, ent := range entries {
+				if !ent.IsDir() {
+					continue
+				}
+				walkRoot(ent.Name(), filepath.Join(storeRoot, ent.Name()), nil)
+			}
+		}
+		if rec.ArtifactsDir != "" {
+			walkRoot("artifacts", rec.ArtifactsDir, nil)
+		}
 	}
+
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, items)
 }
 
 func (s *Server) handlePutArtifact(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
-	name := r.PathValue("name")
+	name := strings.TrimSpace(r.PathValue("name"))
+	if name == "" {
+		name = "default"
+	}
 	relPath := filepath.Clean(r.PathValue("filepath"))
-	if strings.HasPrefix(relPath, "..") {
+	if strings.HasPrefix(relPath, "..") || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
 		writeError(w, http.StatusBadRequest, "invalid artifact path")
 		return
 	}
-	base, err := s.artifactBaseDir(runID, name)
-	if err != nil {
+	if _, err := s.store.GetRun(runID); err != nil {
 		writeError(w, http.StatusNotFound, "run not found")
 		return
 	}
-	fullPath := filepath.Join(base, relPath)
+	// Always store into the canonical per-run artifact store so earlier packages
+	// (e.g. StyleSheets) remain intact even when later steps publish the whole local feed.
+	fullPath := filepath.Join(s.artifactStoreDir(runID, name), relPath)
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -513,29 +571,43 @@ func (s *Server) handlePutArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	defer f.Close()
-	n, err := io.Copy(f, r.Body)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	n, copyErr := io.Copy(f, r.Body)
+	closeErr := f.Close()
+	if copyErr != nil {
+		writeError(w, http.StatusInternalServerError, copyErr.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": relPath, "bytes": n})
+	if closeErr != nil {
+		writeError(w, http.StatusInternalServerError, closeErr.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "path": filepath.ToSlash(relPath), "bytes": n})
 }
 
 func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
-	name := r.PathValue("name")
+	name := strings.TrimSpace(r.PathValue("name"))
+	if name == "" {
+		name = "default"
+	}
 	relPath := filepath.Clean(r.PathValue("filepath"))
-	if strings.HasPrefix(relPath, "..") {
+	if strings.HasPrefix(relPath, "..") || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
 		writeError(w, http.StatusBadRequest, "invalid artifact path")
 		return
 	}
-	base, err := s.artifactBaseDir(runID, name)
+	cands, err := s.artifactCandidatePaths(runID, name, relPath)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "run not found")
 		return
 	}
-	http.ServeFile(w, r, filepath.Join(base, relPath))
+	for _, p := range cands {
+		if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+			w.Header().Set("Cache-Control", "no-store")
+			http.ServeFile(w, r, p)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "artifact not found")
 }
 
 func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {

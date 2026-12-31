@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -565,9 +566,6 @@ func runPublishStep(
 	if !filepath.IsAbs(pattern) {
 		pattern = filepath.Join(workDir, pattern)
 	}
-	hasRemote := strings.EqualFold(vars["DESKCI_HAS_REMOTE_AGENTS"], "true") ||
-		strings.EqualFold(vars["DESKCI_IS_REMOTE_AGENT"], "true")
-	localOnly := !hasRemote && (name == "default" || name == "nupkg")
 
 	type uploadItem struct {
 		fullPath string
@@ -623,22 +621,22 @@ func runPublishStep(
 		return 0, nil
 	}
 
-	nupkgDir := filepath.Join(artDir, "nupkg")
 	uploaded := 0
 	for _, it := range items {
-		// Zero-copy fast path ONLY when all agents are local on this machine
-		if localOnly && (sameDir(filepath.Dir(it.fullPath), artDir) || sameDir(filepath.Dir(it.fullPath), nupkgDir)) {
-			emitLog(stepIdx, "system", fmt.Sprintf("publish(%s): %s already in local artifacts dir", name, it.relPath))
-			uploaded++
-			continue
-		}
+		// Always register published artifacts synchronously in the orchestrator's canonical
+		// per-run store (even for local jobs) so downstream remote/broker/K8s jobs and retries
+		// always see every package published by earlier or parallel jobs.
 		if job.ServerURL != "" {
 			f, err := os.Open(it.fullPath)
 			if err != nil {
 				return 1, err
 			}
-			url := fmt.Sprintf("%s/api/runs/%s/artifacts/%s/%s", strings.TrimRight(job.ServerURL, "/"), job.RunID, name, it.relPath)
-			req, _ := http.NewRequestWithContext(ctx, http.MethodPut, url, f)
+			urlStr := fmt.Sprintf("%s/api/runs/%s/artifacts/%s/%s", strings.TrimRight(job.ServerURL, "/"), job.RunID, name, it.relPath)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPut, urlStr, f)
+			if err != nil {
+				f.Close()
+				return 1, err
+			}
 			resp, err := http.DefaultClient.Do(req)
 			f.Close()
 			if err != nil {
@@ -648,7 +646,13 @@ func runPublishStep(
 			if resp.StatusCode >= 300 {
 				return 1, fmt.Errorf("upload artifact %s: HTTP %d", it.relPath, resp.StatusCode)
 			}
-			emitLog(stepIdx, "system", fmt.Sprintf("publish(%s): uploaded %s (%d bytes)", name, it.relPath, it.size))
+			emitLog(stepIdx, "system", fmt.Sprintf("publish(%s): registered %s (%d bytes)", name, it.relPath, it.size))
+			uploaded++
+			continue
+		}
+		nupkgDir := filepath.Join(artDir, "nupkg")
+		if sameDir(filepath.Dir(it.fullPath), artDir) || sameDir(filepath.Dir(it.fullPath), nupkgDir) {
+			emitLog(stepIdx, "system", fmt.Sprintf("publish(%s): %s already in local artifacts dir", name, it.relPath))
 			uploaded++
 		}
 	}
@@ -681,18 +685,24 @@ func runDownloadStep(
 	hasRemote := strings.EqualFold(vars["DESKCI_HAS_REMOTE_AGENTS"], "true") ||
 		strings.EqualFold(vars["DESKCI_IS_REMOTE_AGENT"], "true")
 	nupkgDir := filepath.Join(artDir, "nupkg")
-	// Zero-copy fast path ONLY when all agents are local on this machine
-	if !hasRemote && (name == "default" || name == "nupkg") && (sameDir(dest, artDir) || sameDir(dest, nupkgDir)) {
+	// Only skip HTTP fetch when we are strictly local (no remote agents) and downloading
+	// default/nupkg directly into the shared local artifacts dir.
+	if !hasRemote && (name == "default" || name == "nupkg") && (sameDir(dest, artDir) || sameDir(dest, nupkgDir)) && job.ServerURL == "" {
 		emitLog(stepIdx, "system", fmt.Sprintf("download(%s): ready locally at %s", name, dest))
 		return 0, nil
 	}
-	// Otherwise fetch matching artifacts from orchestrator HTTP store (supports remote/WSL agents & named content artifacts like query-xml)
+	// Otherwise fetch live matching artifacts from orchestrator HTTP store (always fresh,
+	// never a stale snapshot, supporting remote/WSL/broker/K8s agents and retries).
 	if job.ServerURL == "" {
 		emitLog(stepIdx, "system", fmt.Sprintf("download(%s): directory ready at %s", name, dest))
 		return 0, nil
 	}
-	listURL := fmt.Sprintf("%s/api/runs/%s/artifacts", strings.TrimRight(job.ServerURL, "/"), job.RunID)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+	listURL := fmt.Sprintf("%s/api/runs/%s/artifacts?name=%s", strings.TrimRight(job.ServerURL, "/"), job.RunID, url.QueryEscape(name))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
+	if err != nil {
+		return 1, err
+	}
+	req.Header.Set("Cache-Control", "no-cache")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 1, fmt.Errorf("list artifacts: %w", err)
@@ -711,22 +721,23 @@ func runDownloadStep(
 	}
 	downloaded := 0
 	for _, it := range items {
-		// Server stores named artifacts under dataDir/artifacts/<runID>/<name>/<file>
-		if name != "default" && it.Name == "store" && !strings.HasPrefix(it.Path, name+"/") {
+		rel := filepath.ToSlash(it.Path)
+		if rel == "" || rel == "." {
 			continue
-		}
-		rel := it.Path
-		if strings.HasPrefix(rel, name+"/") {
-			rel = strings.TrimPrefix(rel, name+"/")
 		}
 		fileURL := fmt.Sprintf("%s/api/runs/%s/artifacts/%s/%s", strings.TrimRight(job.ServerURL, "/"), job.RunID, name, rel)
-		getReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+		getReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+		if err != nil {
+			return 1, fmt.Errorf("download artifact %s: %w", rel, err)
+		}
+		getReq.Header.Set("Cache-Control", "no-cache")
 		getResp, err := http.DefaultClient.Do(getReq)
-		if err != nil || getResp.StatusCode >= 300 {
-			if getResp != nil {
-				getResp.Body.Close()
-			}
-			continue
+		if err != nil {
+			return 1, fmt.Errorf("download artifact %s: %w", rel, err)
+		}
+		if getResp.StatusCode >= 300 {
+			getResp.Body.Close()
+			return 1, fmt.Errorf("download artifact %s: HTTP %d", rel, getResp.StatusCode)
 		}
 		outPath := filepath.Join(dest, filepath.FromSlash(rel))
 		_ = os.MkdirAll(filepath.Dir(outPath), 0o755)
@@ -735,9 +746,15 @@ func runDownloadStep(
 			getResp.Body.Close()
 			return 1, ferr
 		}
-		_, _ = io.Copy(f, getResp.Body)
-		f.Close()
+		_, copyErr := io.Copy(f, getResp.Body)
+		closeErr := f.Close()
 		getResp.Body.Close()
+		if copyErr != nil {
+			return 1, copyErr
+		}
+		if closeErr != nil {
+			return 1, closeErr
+		}
 		downloaded++
 	}
 	emitLog(stepIdx, "system", fmt.Sprintf("download(%s): %d file(s) ready at %s", name, downloaded, dest))
