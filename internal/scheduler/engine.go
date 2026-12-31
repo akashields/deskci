@@ -178,7 +178,7 @@ func routableOrchestratorURL(raw string) string {
 	return strings.TrimRight(u.String(), "/")
 }
 
-func (e *Engine) requestBrokerLease(brokerURL, token, orchestratorURL, runID, jobID string, demands []string) {
+func (e *Engine) requestBrokerLease(brokerURL, token, orchestratorURL, runID, jobID string, demands []string) bool {
 	payload, err := json.Marshal(map[string]any{
 		"orchestratorUrl": orchestratorURL,
 		"runId":           runID,
@@ -186,28 +186,29 @@ func (e *Engine) requestBrokerLease(brokerURL, token, orchestratorURL, runID, jo
 		"demands":         demands,
 	})
 	if err != nil {
-		return
+		return false
 	}
 	req, err := http.NewRequest(http.MethodPost, brokerURL+"/api/broker/lease", bytes.NewReader(payload))
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := &http.Client{Timeout: 2 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("[scheduler] broker lease request for %s/%s failed: %v", runID, jobID, err)
-		return
+		return false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		log.Printf("[scheduler] broker lease for %s/%s unavailable: HTTP %d", runID, jobID, resp.StatusCode)
-		return
+		return false
 	}
 	log.Printf("[scheduler] broker leased worker for %s/%s (connect -> %s)", runID, jobID, orchestratorURL)
+	return true
 }
 
 func (e *Engine) DefaultPipelineFile() string {
@@ -1378,19 +1379,34 @@ func (e *Engine) dispatchLocked() {
 
 			// Find a matching online, non-drained agent with a free slot (honoring job sources: mode)
 			ag, slotIdx := e.findAvailableAgentLocked(spec.Demands, spec.Sources)
-			if ag == nil {
-				// For sources: sync jobs, attempt to lease an idle shared worker from the pool broker
-				if strings.EqualFold(spec.Sources, "sync") {
-					if bURL, bTok := e.brokerConfigLocked(); bURL != "" {
-						leaseKey := runID + ":" + jid
-						if lastReq, ok := e.brokerLeases[leaseKey]; !ok || time.Since(lastReq) > 10*time.Second {
+			if strings.EqualFold(spec.Sources, "sync") {
+				if bURL, bTok := e.brokerConfigLocked(); bURL != "" {
+					leaseKey := runID + ":" + jid
+					lastReq, hasPending := e.brokerLeases[leaseKey]
+					cooldownActive := hasPending && time.Since(lastReq) <= 10*time.Second
+					// Spread work across remote broker workers before stacking a 2nd+ slot
+					// onto an already-busy local/connected agent.
+					if ag == nil || len(ag.activeSlots) > 0 {
+						if cooldownActive {
+							if ag == nil {
+								continue
+							}
+							// If a broker lease is already in-flight for this job, let it connect
+							continue
+						}
+						orchURL := routableOrchestratorURL(e.serverURL)
+						demandsCopy := append([]string(nil), spec.Demands...)
+						// Try leasing synchronously (fast 2s timeout) so we only fall back to
+						// stacking onto a busy local slot if no idle pool worker is available.
+						leased := e.requestBrokerLease(bURL, bTok, orchURL, runID, jid, demandsCopy)
+						if leased {
 							e.brokerLeases[leaseKey] = time.Now()
-							orchURL := routableOrchestratorURL(e.serverURL)
-							demandsCopy := append([]string(nil), spec.Demands...)
-							go e.requestBrokerLease(bURL, bTok, orchURL, runID, jid, demandsCopy)
+							continue
 						}
 					}
 				}
+			}
+			if ag == nil {
 				continue
 			}
 			// Try atomic lock acquisition
