@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -127,4 +128,89 @@ func TestHandleLeaseSpawnsK8sJob(t *testing.T) {
 	if createdJob == nil {
 		t.Fatalf("expected mock k8s API to receive Job POST")
 	}
+}
+
+func TestDownloadAgentBinariesAndVanillaInitContainer(t *testing.T) {
+	dir := t.TempDir()
+	linBin := dir + "/deskci-linux-amd64"
+	winBin := dir + "/deskci-windows-amd64.exe"
+	if err := writeTestFile(linBin, "fake-linux-elf"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTestFile(winBin, "fake-windows-pe"); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := NewServer("tok")
+	srv.SetAgentBinaries(linBin, winBin)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Linux binary download
+	reqL, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/broker/agent/linux/amd64", nil)
+	reqL.Header.Set("Authorization", "Bearer tok")
+	respL, err := http.DefaultClient.Do(reqL)
+	if err != nil || respL.StatusCode != http.StatusOK {
+		t.Fatalf("linux download failed: err=%v resp=%v", err, respL)
+	}
+	respL.Body.Close()
+
+	// Windows binary download
+	reqW, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/broker/agent/windows/amd64", nil)
+	reqW.Header.Set("Authorization", "Bearer tok")
+	respW, err := http.DefaultClient.Do(reqW)
+	if err != nil || respW.StatusCode != http.StatusOK {
+		t.Fatalf("windows download failed: err=%v resp=%v", err, respW)
+	}
+	respW.Body.Close()
+
+	// Vanilla initContainer manifests (no custom init images)
+	sp, err := NewK8sSpawner(K8sConfig{
+		Enabled:           true,
+		Namespace:         "deskci",
+		BrokerURL:         "http://deskci-broker.deskci.svc:5060",
+		BrokerTokenSecret: "deskci-broker-secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, linMan, err := sp.BuildJobManifest(LeaseRequest{OrchestratorURL: "http://vm114:5050", RunID: "r1", JobID: "j1"}, "l1", "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lb, _ := json.Marshal(linMan)
+	ls := string(lb)
+	for _, want := range []string{
+		"/api/broker/agent/linux/amd64",
+		`"deskci-broker-secret"`,
+		`"deskci-work"`,
+		`"--work-dir","/work"`,
+		`curl -fsSL`,
+	} {
+		if !strings.Contains(ls, want) {
+			t.Fatalf("vanilla linux manifest missing %s:\n%s", want, ls)
+		}
+	}
+
+	_, winMan, err := sp.BuildJobManifest(LeaseRequest{OrchestratorURL: "http://vm114:5050", RunID: "r1", JobID: "j2"}, "w1", "windows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, _ := json.Marshal(winMan)
+	ws := string(wb)
+	for _, want := range []string{
+		"/api/broker/agent/windows/amd64",
+		`"deskci-broker-secret"`,
+		`"deskci-work"`,
+		`"--work-dir","C:\\work"`,
+		`Invoke-WebRequest`,
+	} {
+		if !strings.Contains(ws, want) {
+			t.Fatalf("vanilla windows manifest missing %s:\n%s", want, ws)
+		}
+	}
+}
+
+func writeTestFile(path, content string) error {
+	return os.WriteFile(path, []byte(content), 0o755)
 }

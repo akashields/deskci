@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -59,12 +62,22 @@ type workerConn struct {
 }
 
 type Server struct {
-	token    string
-	k8s      *K8sSpawner
-	mu       sync.Mutex
-	workers  map[string]*workerConn
-	upgrader websocket.Upgrader
-	mux      *http.ServeMux
+	token             string
+	linuxBinaryPath   string
+	windowsBinaryPath string
+	k8s               *K8sSpawner
+	mu                sync.Mutex
+	workers           map[string]*workerConn
+	upgrader          websocket.Upgrader
+	mux               *http.ServeMux
+}
+
+// SetAgentBinaries configures explicit file paths for the downloadable Linux/Windows agent binaries.
+func (s *Server) SetAgentBinaries(linuxPath, windowsPath string) {
+	s.mu.Lock()
+	s.linuxBinaryPath = strings.TrimSpace(linuxPath)
+	s.windowsBinaryPath = strings.TrimSpace(windowsPath)
+	s.mu.Unlock()
 }
 
 func (s *Server) SetK8sSpawner(sp *K8sSpawner) {
@@ -96,6 +109,7 @@ func (s *Server) routes() {
 	})
 	s.mux.HandleFunc("GET /api/broker/workers", s.withAuth(s.handleListWorkers))
 	s.mux.HandleFunc("GET /api/broker/k8s", s.withAuth(s.handleK8sStatus))
+	s.mux.HandleFunc("GET /api/broker/agent/{os}/{arch}", s.withAuth(s.handleDownloadAgentBinary))
 	s.mux.HandleFunc("GET /api/broker/workers/{id}/ws", s.withAuth(s.handleWorkerWS))
 	s.mux.HandleFunc("POST /api/broker/workers/{id}/heartbeat", s.withAuth(s.handleHeartbeat))
 	s.mux.HandleFunc("POST /api/broker/workers/{id}/pause", s.withAuth(s.handlePauseWorker))
@@ -409,6 +423,85 @@ func (s *Server) handleK8sStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sp.ConfigSummary())
+}
+
+// handleDownloadAgentBinary serves the Linux or Windows DeskCI executable so vanilla
+// Kubernetes initContainers (e.g. stock .NET SDK or curlimages/curl) can stage the agent
+// binary without building custom init images.
+func (s *Server) handleDownloadAgentBinary(w http.ResponseWriter, r *http.Request) {
+	osName := strings.ToLower(strings.TrimSpace(r.PathValue("os")))
+	arch := strings.ToLower(strings.TrimSpace(r.PathValue("arch")))
+	if arch == "" {
+		arch = "amd64"
+	}
+
+	s.mu.Lock()
+	linPath := s.linuxBinaryPath
+	winPath := s.windowsBinaryPath
+	s.mu.Unlock()
+
+	exe, _ := os.Executable()
+	exeDir := ""
+	if exe != "" {
+		exeDir = filepath.Dir(exe)
+	}
+
+	var filename string
+	var candidates []string
+	switch osName {
+	case "linux":
+		filename = fmt.Sprintf("deskci-linux-%s", arch)
+		if linPath != "" {
+			candidates = append(candidates, linPath)
+		}
+		if runtime.GOOS == "linux" && runtime.GOARCH == arch && exe != "" {
+			candidates = append(candidates, exe)
+		}
+		candidates = append(candidates,
+			filepath.Join("/usr/local/share/deskci", filename),
+			filepath.Join("dist", filename),
+			filename,
+		)
+		if exeDir != "" {
+			candidates = append(candidates, filepath.Join(exeDir, filename))
+		}
+	case "windows":
+		filename = fmt.Sprintf("deskci-windows-%s.exe", arch)
+		if winPath != "" {
+			candidates = append(candidates, winPath)
+		}
+		if runtime.GOOS == "windows" && runtime.GOARCH == arch && exe != "" {
+			candidates = append(candidates, exe)
+		}
+		candidates = append(candidates,
+			filepath.Join("/usr/local/share/deskci", filename),
+			filepath.Join("dist", filename),
+			filename,
+		)
+		if exeDir != "" {
+			candidates = append(candidates, filepath.Join(exeDir, filename))
+		}
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("unsupported os %q (expected linux or windows)", osName)})
+		return
+	}
+
+	for _, cand := range candidates {
+		if cand == "" {
+			continue
+		}
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+			w.Header().Set("Cache-Control", "no-store")
+			http.ServeFile(w, r, cand)
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]any{
+		"error":    fmt.Sprintf("agent binary %s not found on broker", filename),
+		"searched": candidates,
+	})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

@@ -716,18 +716,22 @@ deskci agent run `
 | :--- | :--- |
 | `GET /healthz` | Unauthenticated liveness probe for Kubernetes / AKS. |
 | `GET /api/broker/workers` | Lists all registered pool workers, slot usage, and pause state. |
-| `GET /api/broker/k8s` | Returns non-secret Kubernetes Job spawner config (`enabled`, `namespace`, base images, `maxJobs`, `ttlSeconds`). |
+| `GET /api/broker/k8s` | Returns non-secret Kubernetes Job spawner config (`enabled`, `namespace`, base images, `maxJobs`, `ttlSeconds`, `binaryEndpoints`). |
+| `GET /api/broker/agent/{os}/{arch}` | Downloads the Linux (`deskci-linux-amd64`) or Windows (`deskci-windows-amd64.exe`) agent binary so vanilla Kubernetes `initContainer`s can stage it without custom init images. |
 | `GET /api/broker/workers/{id}/ws` | Outbound WebSocket from a pool worker for heartbeats and `ConnectDirective`s. |
 | `POST /api/broker/workers/{id}/heartbeat` | HTTP heartbeat update (`busySlots`, `cpuPct`, `freeRamMB`, `paused`). |
 | `POST /api/broker/workers/{id}/pause` | Pauses (`{"paused": true, "durationMinutes": 60}`) or resumes (`{"paused": false}`) a worker. |
 | `POST /api/broker/lease` | Matches an eligible worker for `{ orchestratorUrl, runId, jobId, demands }` and sends a `ConnectDirective`. |
 
-### Kubernetes Ephemeral Job Agents (`v0.4.8+`)
-When no idle shared pool worker is available, `deskci broker` can spawn **ephemeral Kubernetes `batch/v1` Jobs** (Linux or Windows) using an `initContainer` to inject the `deskci` binary into **stock Microsoft .NET SDK images** (`mcr.microsoft.com/dotnet/sdk:10.0` / `mcr.microsoft.com/dotnet/sdk:10.0-nanoserver-ltsc2022`). Each pod runs `deskci agent run --max-jobs 1`, exits `0` after completing its job, is auto-removed from the orchestrator Agents list, and is garbage-collected via `ttlSecondsAfterFinished`.
+### Kubernetes Ephemeral Job Agents (`v0.4.8+`, Vanilla `initContainer` Download in `v0.4.11+`)
+When no idle shared pool worker is available, `deskci broker` can spawn **ephemeral Kubernetes `batch/v1` Jobs** (Linux or Windows) using **stock Microsoft .NET SDK images** (`mcr.microsoft.com/dotnet/sdk:10.0` / `mcr.microsoft.com/dotnet/sdk:10.0-nanoserver-ltsc2022`) — **no custom init images required**:
 
-- Enable with `DESKCI_K8S_ENABLED=true` and `DESKCI_K8S_LINUX_INIT_IMAGE=<your-acr>/deskci-broker:v0.4.8` (plus optional `DESKCI_K8S_WINDOWS_INIT_IMAGE`, `DESKCI_K8S_IMAGE_PULL_SECRET`, `--k8s-max-jobs`, `--k8s-ttl-seconds`).
+- The broker image (`deploy/broker/Dockerfile`) bundles both `deskci-linux-amd64` and `deskci-windows-amd64.exe`, served at **`GET /api/broker/agent/linux/amd64`** and **`GET /api/broker/agent/windows/amd64`**.
+- Set `DESKCI_K8S_ENABLED=true`, `DESKCI_K8S_BROKER_URL=http://deskci-broker.deskci.svc:5060`, and `DESKCI_K8S_BROKER_TOKEN_SECRET=deskci-broker-secret` (optional: `DESKCI_K8S_LINUX_INIT_IMAGE` / `DESKCI_K8S_WINDOWS_INIT_IMAGE` remain supported for legacy copy mode).
+- Each spawned pod mounts two `emptyDir` volumes: `deskci-bin` (`/deskci` or `C:\deskci`) for the downloaded binary and `deskci-work` (`/work` or `C:\work`) for writable build storage (`--work-dir`).
+- Each pod runs `deskci agent run --max-jobs 1`, sends `lease_ack`, exits `0` after completing its job, is auto-removed from the orchestrator Agents list, and is garbage-collected via `ttlSecondsAfterFinished`.
 - Full RBAC manifest: `deploy/broker/k8s-rbac.yaml`.
-- Full setup guide: `docs/kubernetes-job-agents.md`.
+- Full setup guide & complete Deployment YAML: `docs/kubernetes-job-agents.md`.
 - Check broker K8s status via `GET /api/broker/k8s`.
 
 ### Orchestrator Build Modes & Agent Cleanup (`v0.4.3+`)

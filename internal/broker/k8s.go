@@ -28,18 +28,21 @@ const (
 // Zero external k8s dependencies are required: it calls the Kubernetes REST API
 // directly using the pod's ServiceAccount token and cluster CA certificate.
 type K8sConfig struct {
-	Enabled          bool
-	APIServer        string
-	Namespace        string
-	Token            string
-	CACertPath       string
-	LinuxInitImage   string // Image containing /usr/local/bin/deskci (e.g. your deskci-broker image)
-	WindowsInitImage string // Image containing deskci.exe (e.g. C:\deskci\deskci.exe)
-	LinuxImage       string // Stock Linux build image (default mcr.microsoft.com/dotnet/sdk:10.0)
-	WindowsImage     string // Stock Windows build image (default mcr.microsoft.com/dotnet/sdk:10.0-nanoserver-ltsc2022)
-	ImagePullSecret  string // Optional ACR/private registry imagePullSecret name
-	MaxJobs          int    // Max concurrent deskci-broker managed Jobs (default 10)
-	TTLSeconds       int    // ttlSecondsAfterFinished for completed Jobs (default 120)
+	Enabled           bool
+	APIServer         string
+	Namespace         string
+	Token             string
+	CACertPath        string
+	BrokerURL         string // In-cluster URL used by vanilla initContainers to download agent binary (e.g. http://deskci-broker.deskci.svc:5060)
+	BrokerTokenSecret string // Optional K8s Secret name containing broker auth token (key: BrokerTokenKey)
+	BrokerTokenKey    string // Optional K8s Secret key (default: "token")
+	LinuxInitImage    string // Optional custom init image containing /usr/local/bin/deskci (when empty, downloads via vanilla initContainer from BrokerURL)
+	WindowsInitImage  string // Optional custom init image containing deskci.exe (when empty, downloads via vanilla initContainer from BrokerURL)
+	LinuxImage        string // Stock Linux build image (default mcr.microsoft.com/dotnet/sdk:10.0)
+	WindowsImage      string // Stock Windows build image (default mcr.microsoft.com/dotnet/sdk:10.0-nanoserver-ltsc2022)
+	ImagePullSecret   string // Optional ACR/private registry imagePullSecret name
+	MaxJobs           int    // Max concurrent deskci-broker managed Jobs (default 10)
+	TTLSeconds        int    // ttlSecondsAfterFinished for completed Jobs (default 120)
 }
 
 func (c *K8sConfig) normalize() {
@@ -62,6 +65,10 @@ func (c *K8sConfig) normalize() {
 	}
 	if c.CACertPath == "" {
 		c.CACertPath = defaultSACACert
+	}
+	c.BrokerURL = strings.TrimRight(strings.TrimSpace(c.BrokerURL), "/")
+	if c.BrokerTokenKey == "" {
+		c.BrokerTokenKey = "token"
 	}
 	if c.LinuxImage == "" {
 		c.LinuxImage = DefaultLinuxDotnetImage
@@ -105,15 +112,21 @@ func NewK8sSpawner(cfg K8sConfig) (*K8sSpawner, error) {
 // ConfigSummary returns non-secret configuration details for status endpoints.
 func (sp *K8sSpawner) ConfigSummary() map[string]any {
 	return map[string]any{
-		"enabled":          sp.cfg.Enabled,
-		"namespace":        sp.cfg.Namespace,
-		"linuxImage":       sp.cfg.LinuxImage,
-		"windowsImage":     sp.cfg.WindowsImage,
-		"linuxInitImage":   sp.cfg.LinuxInitImage,
-		"windowsInitImage": sp.cfg.WindowsInitImage,
-		"imagePullSecret":  sp.cfg.ImagePullSecret,
-		"maxJobs":          sp.cfg.MaxJobs,
-		"ttlSeconds":       sp.cfg.TTLSeconds,
+		"enabled":           sp.cfg.Enabled,
+		"namespace":         sp.cfg.Namespace,
+		"brokerUrl":         sp.cfg.BrokerURL,
+		"brokerTokenSecret": sp.cfg.BrokerTokenSecret,
+		"linuxImage":        sp.cfg.LinuxImage,
+		"windowsImage":      sp.cfg.WindowsImage,
+		"linuxInitImage":    sp.cfg.LinuxInitImage,
+		"windowsInitImage":  sp.cfg.WindowsInitImage,
+		"imagePullSecret":   sp.cfg.ImagePullSecret,
+		"maxJobs":           sp.cfg.MaxJobs,
+		"ttlSeconds":        sp.cfg.TTLSeconds,
+		"binaryEndpoints": map[string]string{
+			"linux":   "/api/broker/agent/linux/amd64",
+			"windows": "/api/broker/agent/windows/amd64",
+		},
 	}
 }
 
@@ -128,35 +141,65 @@ func TargetOSFromDemands(demands []string) string {
 	return "linux"
 }
 
-// BuildJobManifest constructs the batch/v1 Job manifest using an initContainer to inject
-// the deskci binary into an out-of-the-box Microsoft .NET SDK build container.
+// BuildJobManifest constructs the batch/v1 Job manifest.
+//   - If BrokerURL is configured and no custom init image is set (recommended vanilla mode),
+//     an initContainer using the stock Microsoft .NET SDK image downloads the agent binary
+//     directly from GET /api/broker/agent/{os}/amd64 into a shared emptyDir volume.
+//   - If LinuxInitImage / WindowsInitImage is set, it copies the binary from that image instead.
+//
+// Both modes also mount a writable emptyDir volume at /work (Linux) or C:\work (Windows).
 func (sp *K8sSpawner) BuildJobManifest(req LeaseRequest, leaseID, targetOS string) (string, map[string]any, error) {
 	if targetOS != "windows" {
 		targetOS = "linux"
 	}
-	var initImage, buildImage string
+	var customInitImage, buildImage string
 	if targetOS == "windows" {
-		initImage = sp.cfg.WindowsInitImage
+		customInitImage = strings.TrimSpace(sp.cfg.WindowsInitImage)
 		buildImage = sp.cfg.WindowsImage
 	} else {
-		initImage = sp.cfg.LinuxInitImage
+		customInitImage = strings.TrimSpace(sp.cfg.LinuxInitImage)
 		buildImage = sp.cfg.LinuxImage
 	}
-	if strings.TrimSpace(initImage) == "" {
-		return "", nil, fmt.Errorf("no init image configured for %s Kubernetes jobs", targetOS)
+	if customInitImage == "" && sp.cfg.BrokerURL == "" {
+		return "", nil, fmt.Errorf("configure either DESKCI_K8S_BROKER_URL (vanilla initContainer download) or an init image for %s Kubernetes jobs", targetOS)
 	}
 
 	jobName := fmt.Sprintf("deskci-agent-%s", sanitizeK8sName(leaseID))
 	agentName := fmt.Sprintf("k8s-%s-%s", targetOS, sanitizeK8sName(leaseID))
 
+	var initImage string
 	var initCmd []string
+	var initEnv []map[string]any
 	var mountPath string
+	var workPath string
 	var mainCmd []string
 	var mainArgs []string
 
+	if sp.cfg.BrokerTokenSecret != "" {
+		initEnv = append(initEnv, map[string]any{
+			"name": "DESKCI_BROKER_TOKEN",
+			"valueFrom": map[string]any{
+				"secretKeyRef": map[string]string{
+					"name": sp.cfg.BrokerTokenSecret,
+					"key":  sp.cfg.BrokerTokenKey,
+				},
+			},
+		})
+	}
+
 	if targetOS == "windows" {
 		mountPath = `C:\deskci`
-		initCmd = []string{"cmd", "/c", `if exist C:\usr\local\bin\deskci.exe (copy /Y C:\usr\local\bin\deskci.exe C:\deskci\deskci.exe) else (copy /Y C:\deskci.exe C:\deskci\deskci.exe)`}
+		workPath = `C:\work`
+		if customInitImage != "" {
+			initImage = customInitImage
+			initCmd = []string{"cmd", "/c", `if exist C:\usr\local\bin\deskci.exe (copy /Y C:\usr\local\bin\deskci.exe C:\deskci\deskci.exe) else (copy /Y C:\deskci.exe C:\deskci\deskci.exe)`}
+		} else {
+			initImage = buildImage
+			dlURL := sp.cfg.BrokerURL + "/api/broker/agent/windows/amd64"
+			initCmd = []string{"pwsh", "-NoProfile", "-Command",
+				fmt.Sprintf(`$h = if ($env:DESKCI_BROKER_TOKEN) { @{ Authorization = "Bearer $env:DESKCI_BROKER_TOKEN" } } else { @{} }; Invoke-WebRequest -UseBasicParsing -Headers $h -Uri '%s' -OutFile 'C:\deskci\deskci.exe'`, dlURL),
+			}
+		}
 		mainCmd = []string{`C:\deskci\deskci.exe`}
 		mainArgs = []string{
 			"agent", "run",
@@ -164,11 +207,22 @@ func (sp *K8sSpawner) BuildJobManifest(req LeaseRequest, leaseID, targetOS strin
 			"--name", agentName,
 			"--slots", "1",
 			"--max-jobs", "1",
+			"--work-dir", workPath,
 			"--tags", "container,k8s,dotnet,windows",
 		}
 	} else {
 		mountPath = "/deskci"
-		initCmd = []string{"sh", "-c", "cp /usr/local/bin/deskci /deskci/deskci && chmod +x /deskci/deskci"}
+		workPath = "/work"
+		if customInitImage != "" {
+			initImage = customInitImage
+			initCmd = []string{"sh", "-c", "cp /usr/local/bin/deskci /deskci/deskci && chmod +x /deskci/deskci"}
+		} else {
+			initImage = buildImage
+			dlURL := sp.cfg.BrokerURL + "/api/broker/agent/linux/amd64"
+			initCmd = []string{"sh", "-c",
+				fmt.Sprintf(`if [ -n "$DESKCI_BROKER_TOKEN" ]; then curl -fsSL -H "Authorization: Bearer $DESKCI_BROKER_TOKEN" -o /deskci/deskci '%s'; else curl -fsSL -o /deskci/deskci '%s'; fi && chmod +x /deskci/deskci`, dlURL, dlURL),
+			}
+		}
 		mainCmd = []string{"/deskci/deskci"}
 		mainArgs = []string{
 			"agent", "run",
@@ -176,8 +230,22 @@ func (sp *K8sSpawner) BuildJobManifest(req LeaseRequest, leaseID, targetOS strin
 			"--name", agentName,
 			"--slots", "1",
 			"--max-jobs", "1",
+			"--work-dir", workPath,
 			"--tags", "container,k8s,dotnet,linux",
 		}
+	}
+
+	initContainer := map[string]any{
+		"name":            "inject-deskci",
+		"image":           initImage,
+		"imagePullPolicy": "IfNotPresent",
+		"command":         initCmd,
+		"volumeMounts": []map[string]any{
+			{"name": "deskci-bin", "mountPath": mountPath},
+		},
+	}
+	if len(initEnv) > 0 {
+		initContainer["env"] = initEnv
 	}
 
 	podSpec := map[string]any{
@@ -190,18 +258,12 @@ func (sp *K8sSpawner) BuildJobManifest(req LeaseRequest, leaseID, targetOS strin
 				"name":     "deskci-bin",
 				"emptyDir": map[string]any{},
 			},
-		},
-		"initContainers": []map[string]any{
 			{
-				"name":            "inject-deskci",
-				"image":           initImage,
-				"imagePullPolicy": "IfNotPresent",
-				"command":         initCmd,
-				"volumeMounts": []map[string]any{
-					{"name": "deskci-bin", "mountPath": mountPath},
-				},
+				"name":     "deskci-work",
+				"emptyDir": map[string]any{},
 			},
 		},
+		"initContainers": []map[string]any{initContainer},
 		"containers": []map[string]any{
 			{
 				"name":            "deskci-agent",
@@ -211,6 +273,7 @@ func (sp *K8sSpawner) BuildJobManifest(req LeaseRequest, leaseID, targetOS strin
 				"args":            mainArgs,
 				"volumeMounts": []map[string]any{
 					{"name": "deskci-bin", "mountPath": mountPath},
+					{"name": "deskci-work", "mountPath": workPath},
 				},
 			},
 		},

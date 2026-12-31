@@ -438,9 +438,10 @@ func newAgentCmd() *cobra.Command {
 }
 
 func newBrokerCmd() *cobra.Command {
-	var listen, token string
+	var listen, token, linuxBin, winBin string
 	var k8sEnabled bool
-	var k8sNamespace, k8sLinuxInit, k8sWinInit, k8sLinuxImg, k8sWinImg, k8sPullSecret string
+	var k8sNamespace, k8sBrokerURL, k8sTokenSecret, k8sTokenKey string
+	var k8sLinuxInit, k8sWinInit, k8sLinuxImg, k8sWinImg, k8sPullSecret string
 	var k8sMaxJobs, k8sTTL int
 	var tlsOpts tlscfg.Options
 
@@ -477,6 +478,21 @@ func newBrokerCmd() *cobra.Command {
 			if k8sNamespace == "" {
 				k8sNamespace = os.Getenv("DESKCI_K8S_NAMESPACE")
 			}
+			if linuxBin == "" {
+				linuxBin = os.Getenv("DESKCI_LINUX_BINARY")
+			}
+			if winBin == "" {
+				winBin = os.Getenv("DESKCI_WINDOWS_BINARY")
+			}
+			if k8sBrokerURL == "" {
+				k8sBrokerURL = os.Getenv("DESKCI_K8S_BROKER_URL")
+			}
+			if k8sTokenSecret == "" {
+				k8sTokenSecret = os.Getenv("DESKCI_K8S_BROKER_TOKEN_SECRET")
+			}
+			if k8sTokenKey == "" {
+				k8sTokenKey = os.Getenv("DESKCI_K8S_BROKER_TOKEN_KEY")
+			}
 			if k8sLinuxInit == "" {
 				k8sLinuxInit = os.Getenv("DESKCI_K8S_LINUX_INIT_IMAGE")
 			}
@@ -494,24 +510,28 @@ func newBrokerCmd() *cobra.Command {
 			}
 
 			srv := broker.NewServer(token)
+			srv.SetAgentBinaries(linuxBin, winBin)
 			if k8sEnabled {
 				sp, err := broker.NewK8sSpawner(broker.K8sConfig{
-					Enabled:          true,
-					Namespace:        k8sNamespace,
-					LinuxInitImage:   k8sLinuxInit,
-					WindowsInitImage: k8sWinInit,
-					LinuxImage:       k8sLinuxImg,
-					WindowsImage:     k8sWinImg,
-					ImagePullSecret:  k8sPullSecret,
-					MaxJobs:          k8sMaxJobs,
-					TTLSeconds:       k8sTTL,
+					Enabled:           true,
+					Namespace:         k8sNamespace,
+					BrokerURL:         k8sBrokerURL,
+					BrokerTokenSecret: k8sTokenSecret,
+					BrokerTokenKey:    k8sTokenKey,
+					LinuxInitImage:    k8sLinuxInit,
+					WindowsInitImage:  k8sWinInit,
+					LinuxImage:        k8sLinuxImg,
+					WindowsImage:      k8sWinImg,
+					ImagePullSecret:   k8sPullSecret,
+					MaxJobs:           k8sMaxJobs,
+					TTLSeconds:        k8sTTL,
 				})
 				if err != nil {
 					return fmt.Errorf("init k8s spawner: %w", err)
 				}
 				srv.SetK8sSpawner(sp)
-				log.Printf("DeskCI Kubernetes Job spawner enabled (ns=%s maxJobs=%d linuxInit=%s winInit=%s)",
-					k8sNamespace, k8sMaxJobs, k8sLinuxInit, k8sWinInit)
+				log.Printf("DeskCI Kubernetes Job spawner enabled (ns=%s maxJobs=%d brokerUrl=%s linuxInit=%s winInit=%s)",
+					k8sNamespace, k8sMaxJobs, k8sBrokerURL, k8sLinuxInit, k8sWinInit)
 			}
 			scheme := "http"
 			if tlsConfig != nil {
@@ -524,8 +544,13 @@ func newBrokerCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&listen, "listen", "0.0.0.0:5060", "HTTP listen address")
 	cmd.Flags().StringVar(&token, "token", "", "Shared pre-shared token (fallback env: DESKCI_BROKER_TOKEN)")
+	cmd.Flags().StringVar(&linuxBin, "linux-binary", "", "Path to deskci-linux-amd64 served at /api/broker/agent/linux/amd64 (env: DESKCI_LINUX_BINARY)")
+	cmd.Flags().StringVar(&winBin, "windows-binary", "", "Path to deskci-windows-amd64.exe served at /api/broker/agent/windows/amd64 (env: DESKCI_WINDOWS_BINARY)")
 	cmd.Flags().BoolVar(&k8sEnabled, "k8s-enabled", false, "Enable spawning ephemeral Kubernetes Job agents when no idle pool worker is available (env: DESKCI_K8S_ENABLED)")
 	cmd.Flags().StringVar(&k8sNamespace, "k8s-namespace", "", "Kubernetes namespace for spawned Jobs (default: broker pod namespace; env: DESKCI_K8S_NAMESPACE)")
+	cmd.Flags().StringVar(&k8sBrokerURL, "k8s-broker-url", "", "In-cluster broker URL for vanilla initContainer binary downloads (e.g. http://deskci-broker.deskci.svc:5060; env: DESKCI_K8S_BROKER_URL)")
+	cmd.Flags().StringVar(&k8sTokenSecret, "k8s-broker-token-secret", "", "K8s Secret name holding broker auth token for initContainer download (env: DESKCI_K8S_BROKER_TOKEN_SECRET)")
+	cmd.Flags().StringVar(&k8sTokenKey, "k8s-broker-token-key", "token", "Key inside --k8s-broker-token-secret (env: DESKCI_K8S_BROKER_TOKEN_KEY)")
 	cmd.Flags().StringVar(&k8sLinuxInit, "k8s-linux-init-image", "", "Init container image containing /usr/local/bin/deskci (env: DESKCI_K8S_LINUX_INIT_IMAGE)")
 	cmd.Flags().StringVar(&k8sWinInit, "k8s-windows-init-image", "", "Init container image containing deskci.exe (env: DESKCI_K8S_WINDOWS_INIT_IMAGE)")
 	cmd.Flags().StringVar(&k8sLinuxImg, "k8s-linux-image", "", "Stock Linux build image (default: mcr.microsoft.com/dotnet/sdk:10.0; env: DESKCI_K8S_LINUX_IMAGE)")
