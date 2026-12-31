@@ -319,9 +319,10 @@ func (s *Server) handleLease(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"leased":  true,
-		"leaseId": directive.LeaseID,
-		"worker":  workerInfo,
+		"leased":          true,
+		"leaseId":         directive.LeaseID,
+		"orchestratorUrl": directive.OrchestratorURL,
+		"worker":          workerInfo,
 	})
 }
 

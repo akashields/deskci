@@ -1,8 +1,12 @@
 package scheduler
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -73,6 +77,7 @@ type Engine struct {
 	defaultWS           string
 	runs                map[string]*activeRun
 	agents              map[string]*connectedAgent
+	brokerLeases        map[string]time.Time // "runID:jobID" -> last lease request timestamp
 	lockCaps            map[string]int
 	lockHolders         map[string]map[string]bool // lockName -> set of "runID:jobID"
 	subsMu              sync.RWMutex
@@ -95,6 +100,7 @@ func NewEngine(st *store.Store, serverURL, defaultFile, defaultWS string) *Engin
 		defaultWS:           defaultWS,
 		runs:                make(map[string]*activeRun),
 		agents:              make(map[string]*connectedAgent),
+		brokerLeases:        make(map[string]time.Time),
 		lockCaps:            make(map[string]int),
 		lockHolders:         make(map[string]map[string]bool),
 		subscribers:         make(map[chan protocol.UIEvent]string),
@@ -123,7 +129,79 @@ func (e *Engine) SetBroker(brokerURL, token string) {
 func (e *Engine) BrokerConfig() (string, string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.brokerURL, e.brokerToken
+	return e.brokerConfigLocked()
+}
+
+func (e *Engine) brokerConfigLocked() (string, string) {
+	u, t := e.brokerURL, e.brokerToken
+	if u == "" {
+		if v, _ := e.store.GetSetting("broker_url"); strings.TrimSpace(v) != "" {
+			u = strings.TrimRight(strings.TrimSpace(v), "/")
+		} else if env := strings.TrimSpace(os.Getenv("DESKCI_BROKER_URL")); env != "" {
+			u = strings.TrimRight(env, "/")
+		}
+	}
+	if t == "" {
+		if v, _ := e.store.GetSetting("broker_token"); strings.TrimSpace(v) != "" {
+			t = strings.TrimSpace(v)
+		} else if env := strings.TrimSpace(os.Getenv("DESKCI_BROKER_TOKEN")); env != "" {
+			t = env
+		}
+	}
+	return u, t
+}
+
+func routableOrchestratorURL(raw string) string {
+	if pub := strings.TrimRight(strings.TrimSpace(os.Getenv("DESKCI_PUBLIC_URL")), "/"); pub != "" {
+		return pub
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return strings.TrimRight(raw, "/")
+	}
+	host := u.Hostname()
+	if host == "0.0.0.0" || host == "::" || host == "" {
+		if hn, err := os.Hostname(); err == nil && hn != "" {
+			if port := u.Port(); port != "" {
+				u.Host = hn + ":" + port
+			} else {
+				u.Host = hn
+			}
+		}
+	}
+	return strings.TrimRight(u.String(), "/")
+}
+
+func (e *Engine) requestBrokerLease(brokerURL, token, orchestratorURL, runID, jobID string, demands []string) {
+	payload, err := json.Marshal(map[string]any{
+		"orchestratorUrl": orchestratorURL,
+		"runId":           runID,
+		"jobId":           jobID,
+		"demands":         demands,
+	})
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, brokerURL+"/api/broker/lease", bytes.NewReader(payload))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("[scheduler] broker lease request for %s/%s failed: %v", runID, jobID, err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		log.Printf("[scheduler] broker lease for %s/%s unavailable: HTTP %d", runID, jobID, resp.StatusCode)
+		return
+	}
+	log.Printf("[scheduler] broker leased worker for %s/%s (connect -> %s)", runID, jobID, orchestratorURL)
 }
 
 func (e *Engine) DefaultPipelineFile() string {
@@ -1070,6 +1148,7 @@ func (e *Engine) handleJobCompleteLocked(p protocol.JobCompletePayload) []protoc
 	// If a borrowed remote worker evicted this job (e.g. host developer paused/reclaimed CPU),
 	// release its slot & locks and automatically re-queue it without failing the build!
 	if p.Status == "evicted" {
+		delete(e.brokerLeases, p.RunID+":"+p.JobID)
 		if ag, ok := e.agents[jr.AgentID]; ok {
 			delete(ag.activeSlots, jr.SlotIndex)
 			ag.record.BusySlots = len(ag.activeSlots)
@@ -1093,6 +1172,7 @@ func (e *Engine) handleJobCompleteLocked(p protocol.JobCompletePayload) []protoc
 		return events
 	}
 
+	delete(e.brokerLeases, p.RunID+":"+p.JobID)
 	jr.Status = p.Status
 	jr.ExitCode = p.ExitCode
 	jr.ErrorMsg = p.ErrorMsg
@@ -1269,6 +1349,18 @@ func (e *Engine) dispatchLocked() {
 			// Find a matching online, non-drained agent with a free slot (honoring job sources: mode)
 			ag, slotIdx := e.findAvailableAgentLocked(spec.Demands, spec.Sources)
 			if ag == nil {
+				// For sources: sync jobs, attempt to lease an idle shared worker from the pool broker
+				if strings.EqualFold(spec.Sources, "sync") {
+					if bURL, bTok := e.brokerConfigLocked(); bURL != "" {
+						leaseKey := runID + ":" + jid
+						if lastReq, ok := e.brokerLeases[leaseKey]; !ok || time.Since(lastReq) > 10*time.Second {
+							e.brokerLeases[leaseKey] = time.Now()
+							orchURL := routableOrchestratorURL(e.serverURL)
+							demandsCopy := append([]string(nil), spec.Demands...)
+							go e.requestBrokerLease(bURL, bTok, orchURL, runID, jid, demandsCopy)
+						}
+					}
+				}
 				continue
 			}
 			// Try atomic lock acquisition

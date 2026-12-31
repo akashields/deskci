@@ -263,8 +263,9 @@ func (pw *PoolWorker) serveLease(parentCtx context.Context, dir broker.ConnectDi
 		Slots:     1,
 		Tags:      pw.cfg.Tags,
 		Quiet:     false,
+		MaxJobs:   1,
 	})
-	// Connect once for this lease (terminates automatically when evicted or parent stops)
+	// Connect once for this lease (disconnects after completing 1 job, or when evicted/stopped)
 	_ = ag.connectAndServe(leaseCtx)
 }
 

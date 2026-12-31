@@ -26,6 +26,9 @@ type Config struct {
 	Tags      []string
 	PathMaps  []runner.PathMapping
 	Quiet     bool
+	// MaxJobs > 0 disconnects automatically after executing that many jobs (used for temporary broker leases).
+	MaxJobs   int
+	doneCount int
 }
 
 type Agent struct {
@@ -225,6 +228,17 @@ func (a *Agent) executeAssignedJob(parentCtx context.Context, job protocol.JobAs
 		ErrorMsg: res.ErrorMsg,
 		Outputs:  res.Outputs,
 	})
+
+	if a.cfg.MaxJobs > 0 {
+		a.mu.Lock()
+		a.cfg.doneCount++
+		shouldStop := a.cfg.doneCount >= a.cfg.MaxJobs
+		conn := a.conn
+		a.mu.Unlock()
+		if shouldStop && conn != nil {
+			_ = conn.Close()
+		}
+	}
 }
 
 func (a *Agent) send(msgType string, payload any) error {
