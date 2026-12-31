@@ -66,6 +66,19 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 	vars["Build.SourcesDirectory"] = wsDir
 	vars["DeskCI.ArtifactsDir"] = artDir
 	vars["System.ArtifactsDirectory"] = artDir
+	if _, ok := job.Variables["DeskCI.PackagesDir"]; !ok {
+		vars["DeskCI.PackagesDir"] = filepath.Join(artDir, "nupkg")
+	}
+	if _, ok := job.Variables["DeskCI.PublishDir"]; !ok {
+		vars["DeskCI.PublishDir"] = filepath.Join(artDir, "publish")
+	}
+	if _, ok := job.Variables["DeskCI.ContentDir"]; !ok {
+		vars["DeskCI.ContentDir"] = filepath.Join(artDir, "content")
+	}
+	isRemoteAgent := len(pathMaps) > 0
+	if isRemoteAgent {
+		vars["DESKCI_IS_REMOTE_AGENT"] = "true"
+	}
 
 	outputs := make(map[string]string)
 	var seqCounter atomic.Int64
@@ -535,45 +548,90 @@ func runPublishStep(
 	if !filepath.IsAbs(pattern) {
 		pattern = filepath.Join(workDir, pattern)
 	}
-	matches, err := filepath.Glob(pattern)
-	if err != nil {
-		return 1, err
+	hasRemote := strings.EqualFold(vars["DESKCI_HAS_REMOTE_AGENTS"], "true") ||
+		strings.EqualFold(vars["DESKCI_IS_REMOTE_AGENT"], "true")
+	localOnly := !hasRemote && (name == "default" || name == "nupkg")
+
+	type uploadItem struct {
+		fullPath string
+		relPath  string
+		size     int64
 	}
-	if len(matches) == 0 {
+	var items []uploadItem
+
+	// Support publishing either a directory recursively OR a file/glob pattern
+	if info, statErr := os.Stat(pattern); statErr == nil && info.IsDir() {
+		err := filepath.WalkDir(pattern, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() {
+				return nil
+			}
+			fi, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			rel, err := filepath.Rel(pattern, p)
+			if err != nil {
+				rel = filepath.Base(p)
+			}
+			items = append(items, uploadItem{
+				fullPath: p,
+				relPath:  filepath.ToSlash(rel),
+				size:     fi.Size(),
+			})
+			return nil
+		})
+		if err != nil {
+			return 1, err
+		}
+	} else {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			return 1, err
+		}
+		for _, m := range matches {
+			fi, err := os.Stat(m)
+			if err != nil || fi.IsDir() {
+				continue
+			}
+			items = append(items, uploadItem{
+				fullPath: m,
+				relPath:  filepath.Base(m),
+				size:     fi.Size(),
+			})
+		}
+	}
+
+	if len(items) == 0 {
 		emitLog(stepIdx, "system", fmt.Sprintf("publish(%s): no files matched %s", name, pattern))
 		return 0, nil
 	}
 
+	nupkgDir := filepath.Join(artDir, "nupkg")
 	uploaded := 0
-	for _, m := range matches {
-		info, err := os.Stat(m)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		baseName := filepath.Base(m)
-		// If file is already inside local artDir, skip copying; otherwise upload to server artifact store
-		if sameDir(filepath.Dir(m), artDir) && (name == "default" || name == "nupkg") {
-			emitLog(stepIdx, "system", fmt.Sprintf("publish(%s): %s already in local artifacts dir", name, baseName))
+	for _, it := range items {
+		// Zero-copy fast path ONLY when all agents are local on this machine
+		if localOnly && (sameDir(filepath.Dir(it.fullPath), artDir) || sameDir(filepath.Dir(it.fullPath), nupkgDir)) {
+			emitLog(stepIdx, "system", fmt.Sprintf("publish(%s): %s already in local artifacts dir", name, it.relPath))
 			uploaded++
 			continue
 		}
 		if job.ServerURL != "" {
-			f, err := os.Open(m)
+			f, err := os.Open(it.fullPath)
 			if err != nil {
 				return 1, err
 			}
-			url := fmt.Sprintf("%s/api/runs/%s/artifacts/%s/%s", strings.TrimRight(job.ServerURL, "/"), job.RunID, name, baseName)
+			url := fmt.Sprintf("%s/api/runs/%s/artifacts/%s/%s", strings.TrimRight(job.ServerURL, "/"), job.RunID, name, it.relPath)
 			req, _ := http.NewRequestWithContext(ctx, http.MethodPut, url, f)
 			resp, err := http.DefaultClient.Do(req)
 			f.Close()
 			if err != nil {
-				return 1, fmt.Errorf("upload artifact %s: %w", baseName, err)
+				return 1, fmt.Errorf("upload artifact %s: %w", it.relPath, err)
 			}
 			resp.Body.Close()
 			if resp.StatusCode >= 300 {
-				return 1, fmt.Errorf("upload artifact %s: HTTP %d", baseName, resp.StatusCode)
+				return 1, fmt.Errorf("upload artifact %s: HTTP %d", it.relPath, resp.StatusCode)
 			}
-			emitLog(stepIdx, "system", fmt.Sprintf("publish(%s): uploaded %s (%d bytes)", name, baseName, info.Size()))
+			emitLog(stepIdx, "system", fmt.Sprintf("publish(%s): uploaded %s (%d bytes)", name, it.relPath, it.size))
 			uploaded++
 		}
 	}
@@ -603,8 +661,11 @@ func runDownloadStep(
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return 1, err
 	}
-	// If already in the shared local artifacts dir, zero-copy!
-	if (name == "default" || name == "nupkg") && sameDir(dest, artDir) {
+	hasRemote := strings.EqualFold(vars["DESKCI_HAS_REMOTE_AGENTS"], "true") ||
+		strings.EqualFold(vars["DESKCI_IS_REMOTE_AGENT"], "true")
+	nupkgDir := filepath.Join(artDir, "nupkg")
+	// Zero-copy fast path ONLY when all agents are local on this machine
+	if !hasRemote && (name == "default" || name == "nupkg") && (sameDir(dest, artDir) || sameDir(dest, nupkgDir)) {
 		emitLog(stepIdx, "system", fmt.Sprintf("download(%s): ready locally at %s", name, dest))
 		return 0, nil
 	}

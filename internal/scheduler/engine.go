@@ -401,6 +401,15 @@ func (e *Engine) StartRun(req StartRunRequest) (*store.RunRecord, error) {
 	vars["DeskCI.Workspace"] = wsDir
 	vars["DeskCI.ArtifactsDir"] = artifactsDir
 	vars["System.ArtifactsDirectory"] = artifactsDir
+	if _, ok := vars["DeskCI.PackagesDir"]; !ok {
+		vars["DeskCI.PackagesDir"] = filepath.Join(artifactsDir, "nupkg")
+	}
+	if _, ok := vars["DeskCI.PublishDir"]; !ok {
+		vars["DeskCI.PublishDir"] = filepath.Join(artifactsDir, "publish")
+	}
+	if _, ok := vars["DeskCI.ContentDir"]; !ok {
+		vars["DeskCI.ContentDir"] = filepath.Join(artifactsDir, "content")
+	}
 
 	dagBytes, _ := json.Marshal(p)
 
@@ -1311,6 +1320,9 @@ func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[
 	}
 	vars["DeskCI.JobId"] = spec.ID
 	vars["DeskCI.StageId"] = spec.StageID
+	if e.hasRemoteAgentLocked() {
+		vars["DESKCI_HAS_REMOTE_AGENTS"] = "true"
+	}
 	// Inject configured external CLI paths (empty = auto-detect on agent PATH)
 	for settingKey, envVar := range map[string]string{
 		"devenv_exe":  "DESKCI_DEVENV_EXE",
@@ -1335,6 +1347,21 @@ func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[
 		}
 	}
 	return vars
+}
+
+// hasRemoteAgentLocked reports whether any connected online agent runs on a
+// different host than the orchestrator (so artifacts must be uploaded over HTTP).
+func (e *Engine) hasRemoteAgentLocked() bool {
+	localHost, _ := os.Hostname()
+	for _, ag := range e.agents {
+		if ag.record.Status != "online" {
+			continue
+		}
+		if localHost == "" || !strings.EqualFold(ag.record.Hostname, localHost) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) findAvailableAgentLocked(demands []string) (*connectedAgent, int) {

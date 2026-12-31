@@ -464,7 +464,10 @@ steps:
 | `$(Build.Rev)` | `BUILD_REV` | Daily revision counter for the current build number prefix. |
 | `$(Build.SourcesDirectory)` | `BUILD_SOURCESDIRECTORY` | Pipeline's source workspace path (after agent `--path-map`). |
 | `$(DeskCI.Workspace)` | `DESKCI_WORKSPACE` | Pipeline's source workspace path. |
-| `$(DeskCI.ArtifactsDir)` | `DESKCI_ARTIFACTSDIR` | Resolved artifacts directory (e.g. `C:\TFS\Dev\artifacts\nupkg`). |
+| `$(DeskCI.ArtifactsDir)` | `DESKCI_ARTIFACTSDIR` | Resolved artifacts root directory (e.g. `C:\TFS\Dev\artifacts`). |
+| `$(DeskCI.PackagesDir)` | `DESKCI_PACKAGESDIR` | Standard NuPkg folder (`$(DeskCI.ArtifactsDir)/nupkg`). Overridable in `variables:`. |
+| `$(DeskCI.PublishDir)` | `DESKCI_PUBLISHDIR` | Standard published apps folder (`$(DeskCI.ArtifactsDir)/publish`). Overridable in `variables:`. |
+| `$(DeskCI.ContentDir)` | `DESKCI_CONTENTDIR` | Standard content/misc folder (`$(DeskCI.ArtifactsDir)/content`). Overridable in `variables:`. |
 | `$(System.ArtifactsDirectory)` | `SYSTEM_ARTIFACTSDIRECTORY` | Azure DevOps-compatible alias for `DeskCI.ArtifactsDir`. |
 | `$(DeskCI.JobId)` | `DESKCI_JOBID` | Current job ID. |
 | `$(DeskCI.StageId)` | `DESKCI_STAGEID` | Current stage ID. |
