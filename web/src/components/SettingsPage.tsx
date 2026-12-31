@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   FolderOpen,
+  Power,
   RotateCcw,
   Save,
   SlidersHorizontal,
@@ -130,6 +131,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onSaved }) => {
   };
 
   const v = config?.validation;
+
+  const handleStopServer = async () => {
+    if (!window.confirm('Stop the running DeskCI server process?')) return;
+    try {
+      await fetch('/api/system/shutdown', { method: 'POST' });
+      onSaved?.('DeskCI server is stopping — you can close this tab or restart from your terminal.');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   return (
     <div className="settings-page">
@@ -267,6 +278,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onSaved }) => {
             })}
           </section>
         ))}
+
+        <section className="settings-group">
+          <div className="setting-row" style={{ alignItems: 'center' }}>
+            <div className="setting-info">
+              <div className="setting-label-row">
+                <strong>Stop DeskCI Server</strong>
+              </div>
+              <div className="setting-desc">
+                Gracefully exits the running <code>deskci</code> server process (and its embedded local worker).
+              </div>
+            </div>
+            <div className="setting-control" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn-danger" onClick={handleStopServer}>
+                <Power size={14} /> Stop Server
+              </button>
+            </div>
+          </div>
+        </section>
       </div>
     </div>
   );

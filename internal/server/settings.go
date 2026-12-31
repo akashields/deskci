@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/akashields/deskci/internal/pipeline"
 )
@@ -52,6 +53,15 @@ func (s *Server) registerSettingsRoutes() {
 	s.mux.HandleFunc("GET /api/config", s.handleGetConfig)
 	s.mux.HandleFunc("PUT /api/config", s.handleUpdateConfig)
 	s.mux.HandleFunc("DELETE /api/config/{key}", s.handleResetConfig)
+	s.mux.HandleFunc("POST /api/system/shutdown", s.handleShutdown)
+}
+
+func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "stopping"})
+	go func() {
+		time.Sleep(250 * time.Millisecond)
+		os.Exit(0)
+	}()
 }
 
 func (s *Server) settingSource(key string) string {
