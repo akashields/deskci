@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -48,18 +49,25 @@ func TestBrokerRegisterPauseAndLease(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Wait briefly for registration by polling list endpoint
-	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/broker/workers", nil)
-	req.Header.Set("Authorization", "Bearer secret-token")
-	listResp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Wait briefly for registration goroutine to record the worker
 	var listBody struct {
 		Workers []WorkerInfo `json:"workers"`
 	}
-	_ = json.NewDecoder(listResp.Body).Decode(&listBody)
-	listResp.Body.Close()
+	for i := 0; i < 25; i++ {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/broker/workers", nil)
+		req.Header.Set("Authorization", "Bearer secret-token")
+		listResp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listBody.Workers = nil
+		_ = json.NewDecoder(listResp.Body).Decode(&listBody)
+		listResp.Body.Close()
+		if len(listBody.Workers) == 1 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
 	if len(listBody.Workers) != 1 {
 		t.Fatalf("expected 1 worker, got %d", len(listBody.Workers))
 	}

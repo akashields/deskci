@@ -196,6 +196,12 @@ func (a *Agent) executeAssignedJob(parentCtx context.Context, job protocol.JobAs
 		log.Printf("[agent %s] running %s/%s (slot %d)", a.cfg.Name, job.StageID, job.JobID, job.SlotIndex)
 	}
 
+	// Always drive source ZIP and artifact HTTP transfers using the exact --server URL
+	// this agent connected with rather than the orchestrator's --listen address (e.g. 0.0.0.0:5050).
+	if httpURL := toHTTPURL(a.cfg.ServerURL); httpURL != "" {
+		job.ServerURL = httpURL
+	}
+
 	res := runner.ExecuteJob(jobCtx, job, a.cfg.PathMaps, runner.Callbacks{
 		OnStepUpdate: func(p protocol.StepUpdatePayload) {
 			_ = a.send(protocol.MsgStepUpdate, p)
@@ -233,6 +239,28 @@ func (a *Agent) send(msgType string, payload any) error {
 	}
 	_ = a.conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	return a.conn.WriteJSON(env)
+}
+
+func toHTTPURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return strings.TrimRight(raw, "/")
+	}
+	switch u.Scheme {
+	case "ws":
+		u.Scheme = "http"
+	case "wss":
+		u.Scheme = "https"
+	case "http", "https":
+	default:
+		u.Scheme = "http"
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	return strings.TrimRight(u.String(), "/")
 }
 
 func toWSURL(raw string) (string, error) {
