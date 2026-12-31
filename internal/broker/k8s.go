@@ -156,7 +156,7 @@ func (sp *K8sSpawner) BuildJobManifest(req LeaseRequest, leaseID, targetOS strin
 
 	if targetOS == "windows" {
 		mountPath = `C:\deskci`
-		initCmd = []string{"cmd", "/c", `if exist C:\deskci\deskci.exe (exit 0) & copy /Y C:\usr\local\bin\deskci.exe C:\deskci\deskci.exe || copy /Y C:\deskci.exe C:\deskci\deskci.exe`}
+		initCmd = []string{"cmd", "/c", `if exist C:\usr\local\bin\deskci.exe (copy /Y C:\usr\local\bin\deskci.exe C:\deskci\deskci.exe) else (copy /Y C:\deskci.exe C:\deskci\deskci.exe)`}
 		mainCmd = []string{`C:\deskci\deskci.exe`}
 		mainArgs = []string{
 			"agent", "run",

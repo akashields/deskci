@@ -716,6 +716,7 @@ deskci agent run `
 | :--- | :--- |
 | `GET /healthz` | Unauthenticated liveness probe for Kubernetes / AKS. |
 | `GET /api/broker/workers` | Lists all registered pool workers, slot usage, and pause state. |
+| `GET /api/broker/k8s` | Returns non-secret Kubernetes Job spawner config (`enabled`, `namespace`, base images, `maxJobs`, `ttlSeconds`). |
 | `GET /api/broker/workers/{id}/ws` | Outbound WebSocket from a pool worker for heartbeats and `ConnectDirective`s. |
 | `POST /api/broker/workers/{id}/heartbeat` | HTTP heartbeat update (`busySlots`, `cpuPct`, `freeRamMB`, `paused`). |
 | `POST /api/broker/workers/{id}/pause` | Pauses (`{"paused": true, "durationMinutes": 60}`) or resumes (`{"paused": false}`) a worker. |
@@ -728,6 +729,16 @@ When no idle shared pool worker is available, `deskci broker` can spawn **epheme
 - Full RBAC manifest: `deploy/broker/k8s-rbac.yaml`.
 - Full setup guide: `docs/kubernetes-job-agents.md`.
 - Check broker K8s status via `GET /api/broker/k8s`.
+
+### Orchestrator Build Modes & Agent Cleanup (`v0.4.3+`)
+- **Build Modes (per-run):**
+  - `incremental` (default): Preserves prior build outputs and respects content-hash caching.
+  - `clean`: Performs **one-time cleanup at run start** (removing `bin/`, `obj/`, `TestResults/`, generated `.nupkg`/artifacts, and optionally package-cache entries), then builds and publishes prerequisites normally across all jobs.
+  - `resume`: Preserves outputs and retries from the selected failed step (`clean` and `resume` are mutually exclusive).
+- **Agent lifecycle & cleanup:**
+  - **Persistent agents** (`--max-jobs 0`) use a deterministic ID (`sha256(host:name)` for regular agents; `sha256(host:name:pool)` for broker pool workers) so restarts reuse the existing row. Use **Clear Offline** (`POST /api/agents/clear-offline`) or `DELETE /api/agents/{id}` to remove stale offline entries.
+  - **Ephemeral agents** (`--max-jobs 1`, used by broker-leased workers and Kubernetes Job pods) register with `ephemeral: true`, appear live during their job, exit `0` when done, and are **automatically deleted** from SQLite and the UI (`agent_removed`) on disconnect.
+- **Stop Server:** Click **Stop Server** in **Settings** (`POST /api/system/shutdown`) to shut down gracefully from the UI.
 
 ---
 
@@ -820,3 +831,36 @@ deskci agent service start --service-name deskci-agent-b
 ```
 
 When `deskci.config.yml` exists in `--working-dir`, `deskci agent service install` loads its `agent` section and embeds the explicit `agent run --broker ...` (for shared broker workers) or `agent run --server ...` (for regular agents) arguments into the Windows Service binary path—so broker workers always launch as pool workers (appearing under `/api/pool/workers`, never `/api/agents`). After editing `deskci.config.yml`, re-run `service install` (or `uninstall` + `install`) if you changed service binary-path flags.
+
+### Verifying Windows Services (Regular vs. Shared Broker Workers)
+```powershell
+# 1. Confirm the service binary path shows `agent run --broker ...` (NOT bare `agent run`)
+sc.exe qc deskci-agent-a
+
+# 2. Check service status via DeskCI or Windows SCM
+deskci.exe agent service status --service-name deskci-agent-a
+Get-Service deskci-agent-*
+
+# 3. Verify broker workers appear under /api/pool/workers (NOT /api/agents)
+Invoke-RestMethod http://localhost:5050/api/pool/workers | ConvertTo-Json -Depth 5
+Invoke-RestMethod http://localhost:5050/api/agents | ConvertTo-Json -Depth 5
+
+# 4. Verify the orchestrator advertised URL when using publicUrl
+Invoke-RestMethod http://localhost:5050/api/health
+```
+
+### Example: Re-Registering Multiple Shared Broker Worker Services
+```powershell
+# Stop & remove old services (e.g. if previously installed with bare `agent run`)
+foreach ($svc in @('deskci-agent-a1', 'deskci-agent-a2')) {
+  deskci.exe agent service stop --service-name $svc
+  deskci.exe agent service uninstall --service-name $svc
+}
+
+# Reinstall each pointing at its own folder containing deskci.config.yml
+deskci.exe agent service install --service-name deskci-agent-a1 --working-dir C:\deskci\services\a1
+deskci.exe agent service install --service-name deskci-agent-a2 --working-dir C:\deskci\services\a2
+
+deskci.exe agent service start --service-name deskci-agent-a1
+deskci.exe agent service start --service-name deskci-agent-a2
+```

@@ -88,9 +88,105 @@ Any job with `sources: sync` can run on a Kubernetes Job agent:
 
 ### Checking Orchestrator DNS Reachability
 - Your orchestrator VM must be listening on a reachable interface (e.g. `deskci server --listen 0.0.0.0:5050` or `deskci up --listen 0.0.0.0:5050`).
-- Pods dial back to the DNS name/IP configured for your orchestrator, so make sure firewall / NSG rules allow TCP port `5050` from your AKS pod subnet to your dev VM.
+- Set **`--public-url`** (or `publicUrl:` in `deskci.config.yml`) to the exact DNS name reachable from your AKS pod subnet (e.g. `http://vm114.corp.local:5050`).
+- Make sure firewall / NSG rules allow TCP port `5050` from your AKS pod subnet to your dev VM.
 
-### Checking Broker K8s Status
+### Complete Example: Secret + Deployment + Service
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: deskci-broker-secret
+  namespace: deskci
+type: Opaque
+stringData:
+  token: "<replace-with-shared-secret>"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deskci-broker
+  namespace: deskci
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: deskci-broker
+  template:
+    metadata:
+      labels:
+        app: deskci-broker
+    spec:
+      serviceAccountName: deskci-broker
+      imagePullSecrets:
+        - name: acr-pull-secret
+      containers:
+        - name: broker
+          image: myacr.azurecr.io/deskci-broker:v0.4.9
+          args:
+            - broker
+            - --listen
+            - 0.0.0.0:5060
+            - --k8s-max-jobs
+            - "10"
+            - --k8s-ttl-seconds
+            - "120"
+          env:
+            - name: DESKCI_BROKER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: deskci-broker-secret
+                  key: token
+            - name: DESKCI_K8S_ENABLED
+              value: "true"
+            - name: DESKCI_K8S_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: DESKCI_K8S_LINUX_INIT_IMAGE
+              value: myacr.azurecr.io/deskci-broker:v0.4.9
+            - name: DESKCI_K8S_LINUX_IMAGE
+              value: mcr.microsoft.com/dotnet/sdk:10.0
+            - name: DESKCI_K8S_IMAGE_PULL_SECRET
+              value: acr-pull-secret
+          ports:
+            - containerPort: 5060
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 5060
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 5060
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deskci-broker
+  namespace: deskci
+spec:
+  selector:
+    app: deskci-broker
+  ports:
+    - port: 5060
+      targetPort: 5060
+```
+
+### Verification & Troubleshooting
 ```powershell
+# 1. Confirm Kubernetes Job spawning is enabled on the broker
 curl -H "Authorization: Bearer <token>" http://<broker-url>/api/broker/k8s
+
+# 2. Watch ephemeral Jobs as builds run (and auto-delete after TTL)
+kubectl get jobs -n deskci -l app.kubernetes.io/managed-by=deskci-broker -w
+
+# 3. Inspect a spawned pod's logs (initContainer + main agent container)
+kubectl get pods -n deskci -l app.kubernetes.io/managed-by=deskci-broker
+kubectl logs -n deskci <pod-name> -c inject-deskci
+kubectl logs -n deskci <pod-name> -c deskci-agent
+
+# 4. Verify multiple devs can share the same broker
+# Each dev's orchestrator sends its own --public-url in POST /api/broker/lease.
+# Increase --k8s-max-jobs as needed for your cluster capacity.
 ```
