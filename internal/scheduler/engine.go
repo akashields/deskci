@@ -66,6 +66,8 @@ type Engine struct {
 	mu                  sync.Mutex
 	store               *store.Store
 	serverURL           string
+	brokerURL           string
+	brokerToken         string
 	defaultFile         string
 	defaultPipelinesDir string
 	defaultWS           string
@@ -109,6 +111,19 @@ func (e *Engine) ServerURL() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.serverURL
+}
+
+func (e *Engine) SetBroker(brokerURL, token string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.brokerURL = strings.TrimRight(strings.TrimSpace(brokerURL), "/")
+	e.brokerToken = strings.TrimSpace(token)
+}
+
+func (e *Engine) BrokerConfig() (string, string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.brokerURL, e.brokerToken
 }
 
 func (e *Engine) DefaultPipelineFile() string {
@@ -1051,6 +1066,33 @@ func (e *Engine) handleJobCompleteLocked(p protocol.JobCompletePayload) []protoc
 	}
 
 	now := time.Now().UTC()
+
+	// If a borrowed remote worker evicted this job (e.g. host developer paused/reclaimed CPU),
+	// release its slot & locks and automatically re-queue it without failing the build!
+	if p.Status == "evicted" {
+		if ag, ok := e.agents[jr.AgentID]; ok {
+			delete(ag.activeSlots, jr.SlotIndex)
+			ag.record.BusySlots = len(ag.activeSlots)
+			ag.record.LastSeenAt = now
+			_ = e.store.UpsertAgent(&ag.record)
+			events = append(events, protocol.UIEvent{Type: "agent_updated", Data: ag.record})
+		}
+		e.releaseLocksLocked(p.RunID, p.JobID)
+		events = append(events, protocol.UIEvent{Type: "locks_updated", Data: e.lockSnapshotsLocked()})
+		jr.Status = "queued"
+		jr.Attempt++
+		jr.AgentID = ""
+		jr.AgentName = ""
+		jr.SlotIndex = 0
+		jr.ErrorMsg = "evicted by host worker — re-queued automatically"
+		jr.QueuedAt = &now
+		jr.StartedAt = nil
+		jr.FinishedAt = nil
+		_ = e.store.UpdateJobRun(jr)
+		events = append(events, protocol.UIEvent{Type: "job_updated", RunID: p.RunID, JobID: p.JobID, Data: *jr})
+		return events
+	}
+
 	jr.Status = p.Status
 	jr.ExitCode = p.ExitCode
 	jr.ErrorMsg = p.ErrorMsg

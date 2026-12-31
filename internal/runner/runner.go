@@ -68,6 +68,7 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 			return JobResult{Status: "failed", ExitCode: 1, ErrorMsg: fmt.Sprintf("source sync failed: %v", syncErr)}
 		}
 		wsDir = syncedDir
+		defer os.RemoveAll(syncedDir) // Auto-cleanup ephemeral workspace on remote dev machines
 		if !filepath.IsAbs(artDir) || len(pathMaps) == 0 {
 			artDir = filepath.Join(wsDir, "artifacts")
 		}

@@ -1,6 +1,21 @@
-import React from 'react';
-import { Cpu, Lock, Pause, Play, Server, Tag } from 'lucide-react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Cpu, Globe, Lock, Pause, Play, RefreshCw, Server, Tag } from 'lucide-react';
 import type { AgentRecord, LockSnapshot } from '../types';
+
+interface PoolWorkerItem {
+  id: string;
+  name: string;
+  hostname: string;
+  os: string;
+  arch: string;
+  slots: number;
+  busySlots: number;
+  tags?: string[];
+  paused: boolean;
+  cpuPct?: number;
+  freeRamMB?: number;
+  online: boolean;
+}
 
 interface AgentsPanelProps {
   agents: AgentRecord[];
@@ -9,6 +24,44 @@ interface AgentsPanelProps {
 }
 
 export const AgentsPanel: React.FC<AgentsPanelProps> = ({ agents, locks, onToggleDrain }) => {
+  const [poolConfigured, setPoolConfigured] = useState(false);
+  const [brokerUrl, setBrokerUrl] = useState('');
+  const [poolWorkers, setPoolWorkers] = useState<PoolWorkerItem[]>([]);
+  const [poolError, setPoolError] = useState<string | null>(null);
+
+  const loadPool = useCallback(async () => {
+    try {
+      const res = await fetch('/api/pool/workers');
+      if (!res.ok) return;
+      const body = await res.json();
+      setPoolConfigured(Boolean(body.configured));
+      setBrokerUrl(body.brokerUrl || '');
+      setPoolWorkers(Array.isArray(body.workers) ? body.workers : []);
+      setPoolError(body.error || null);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadPool();
+    const id = setInterval(loadPool, 8000);
+    return () => clearInterval(id);
+  }, [loadPool]);
+
+  const togglePoolPause = async (worker: PoolWorkerItem) => {
+    try {
+      await fetch(`/api/pool/workers/${encodeURIComponent(worker.id)}/pause`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paused: !worker.paused, durationMinutes: worker.paused ? 0 : 60 }),
+      });
+      await loadPool();
+    } catch {
+      // ignore
+    }
+  };
+
   return (
     <div className="agents-view">
       <section>
@@ -82,6 +135,71 @@ export const AgentsPanel: React.FC<AgentsPanelProps> = ({ agents, locks, onToggl
                 </div>
               );
             })}
+          </div>
+        )}
+      </section>
+
+      <section>
+        <div className="section-head">
+          <h2>
+            <Globe size={18} /> Shared Worker Pool ({poolWorkers.length})
+          </h2>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {poolConfigured ? (
+              <>
+                <code className="hint-cmd">{brokerUrl}</code>
+                <button className="btn-ghost small" onClick={loadPool} title="Refresh pool">
+                  <RefreshCw size={12} />
+                </button>
+              </>
+            ) : (
+              <code className="hint-cmd">
+                deskci broker --listen 0.0.0.0:5060 --token &lt;secret&gt;
+              </code>
+            )}
+          </div>
+        </div>
+
+        {!poolConfigured ? (
+          <div className="empty-state">
+            No pool broker configured. Run <code>deskci broker</code> (or deploy{' '}
+            <code>deploy/broker/Dockerfile</code> to AKS), then register dev workers with{' '}
+            <code>deskci agent run --broker http://&lt;broker&gt;:5060 --token &lt;secret&gt;</code>{' '}
+            and set <strong>Broker URL</strong> in Settings.
+          </div>
+        ) : poolError ? (
+          <div className="empty-state">Broker unreachable: {poolError}</div>
+        ) : poolWorkers.length === 0 ? (
+          <div className="empty-state">Broker connected, waiting for shared workers to register.</div>
+        ) : (
+          <div className="agent-grid">
+            {poolWorkers.map((pw) => (
+              <div key={pw.id} className={`agent-card ${pw.online ? 'online' : 'offline'}`}>
+                <div className="agent-card-top">
+                  <div>
+                    <div className="agent-name-row">
+                      <span className={`dot ${pw.paused ? 'offline' : 'online'}`} />
+                      <strong>{pw.name}</strong>
+                      {pw.paused && <span className="badge warn">Paused</span>}
+                    </div>
+                    <div className="agent-sub">
+                      {pw.hostname} • {pw.os}/{pw.arch} • {pw.busySlots}/{pw.slots} busy
+                    </div>
+                  </div>
+                  <button className="btn-ghost small" onClick={() => togglePoolPause(pw)}>
+                    {pw.paused ? <Play size={13} /> : <Pause size={13} />}
+                    {pw.paused ? 'Resume' : 'Pause 1h'}
+                  </button>
+                </div>
+                <div className="agent-tags">
+                  {(pw.tags || []).map((t) => (
+                    <span key={t} className="meta-chip">
+                      <Tag size={10} /> {t}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>

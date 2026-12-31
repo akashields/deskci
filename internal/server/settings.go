@@ -44,6 +44,8 @@ var editableSettingKeys = map[string]string{
 	"dockerExe":     "docker_exe",
 	"helmExe":       "helm_exe",
 	"kubectlExe":    "kubectl_exe",
+	"brokerUrl":     "broker_url",
+	"brokerToken":   "broker_token",
 }
 
 func (s *Server) registerSettingsRoutes() {
@@ -68,6 +70,7 @@ func (s *Server) buildSettingItems() []SettingItem {
 	const gitGroup = "Source Control (Git Revision History)"
 	const vsToolsGroup = "Visual Studio & MSBuild Tools"
 	const toolsGroup = "Containers & Kubernetes Tools"
+	const poolGroup = "Shared Worker Pool (Broker)"
 	const runtimeGroup = "Server & Runtime"
 
 	getToolSetting := func(dbKey, envVar string) string {
@@ -224,6 +227,30 @@ func (s *Server) buildSettingItems() []SettingItem {
 			Placeholder: `Auto-detect from PATH (or e.g. C:\tools\kubectl.exe)`,
 		},
 		{
+			Key:         "brokerUrl",
+			Label:       "Pool Broker URL",
+			Description: "Optional URL of a shared 'deskci broker' registration service (e.g. AKS container). Used to display and pause/resume shared developer workers in the Agents tab.",
+			Group:       poolGroup,
+			Type:        "string",
+			Value:       getToolSetting("broker_url", "DESKCI_BROKER_URL"),
+			Editable:    true,
+			Source:      s.settingSource("brokerUrl"),
+			EnvVar:      "DESKCI_BROKER_URL",
+			Placeholder: "http://deskci-broker.internal:5060",
+		},
+		{
+			Key:         "brokerToken",
+			Label:       "Pool Broker Auth Token",
+			Description: "Optional shared pre-shared token sent to the pool broker (Authorization: Bearer).",
+			Group:       poolGroup,
+			Type:        "string",
+			Value:       getToolSetting("broker_token", "DESKCI_BROKER_TOKEN"),
+			Editable:    true,
+			Source:      s.settingSource("brokerToken"),
+			EnvVar:      "DESKCI_BROKER_TOKEN",
+			Placeholder: "Shared secret matching broker --token",
+		},
+		{
 			Key:             "dataDir",
 			Label:           "Runtime Data Folder",
 			Description:     "SQLite database (run history, build revisions, saved settings), job logs, and uploaded artifacts. Set at startup only.",
@@ -356,8 +383,10 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		"devenvExe":  "devenv_exe",
 		"msbuildExe": "msbuild_exe",
 		"dockerExe":  "docker_exe",
-		"helmExe":    "helm_exe",
-		"kubectlExe": "kubectl_exe",
+		"helmExe":     "helm_exe",
+		"kubectlExe":  "kubectl_exe",
+		"brokerUrl":   "broker_url",
+		"brokerToken": "broker_token",
 	} {
 		if raw, has := body.Values[uiKey]; has {
 			trimmed := strings.TrimSpace(raw)

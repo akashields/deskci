@@ -2,6 +2,7 @@ package server
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -97,6 +98,8 @@ func (s *Server) registerRoutes() {
 
 	s.mux.HandleFunc("GET /api/agents", s.handleListAgents)
 	s.mux.HandleFunc("POST /api/agents/{id}/drain", s.handleDrainAgent)
+	s.mux.HandleFunc("GET /api/pool/workers", s.handleListPoolWorkers)
+	s.mux.HandleFunc("POST /api/pool/workers/{id}/pause", s.handlePausePoolWorker)
 	s.mux.HandleFunc("GET /api/locks", s.handleListLocks)
 
 	s.mux.HandleFunc("GET /api/events", s.handleSSE)
@@ -560,6 +563,72 @@ func (s *Server) handleDrainAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ag)
+}
+
+func (s *Server) handleListPoolWorkers(w http.ResponseWriter, r *http.Request) {
+	bURL, bTok := s.engine.BrokerConfig()
+	if bURL == "" {
+		if v, _ := s.store.GetSetting("broker_url"); strings.TrimSpace(v) != "" {
+			bURL = strings.TrimRight(strings.TrimSpace(v), "/")
+		}
+		if t, _ := s.store.GetSetting("broker_token"); strings.TrimSpace(t) != "" {
+			bTok = strings.TrimSpace(t)
+		}
+	}
+	if bURL == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"configured": false, "workers": []any{}})
+		return
+	}
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodGet, bURL+"/api/broker/workers", nil)
+	if bTok != "" {
+		req.Header.Set("Authorization", "Bearer "+bTok)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"configured": true, "brokerUrl": bURL, "error": err.Error(), "workers": []any{}})
+		return
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	if body == nil {
+		body = map[string]any{}
+	}
+	body["configured"] = true
+	body["brokerUrl"] = bURL
+	writeJSON(w, http.StatusOK, body)
+}
+
+func (s *Server) handlePausePoolWorker(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	bURL, bTok := s.engine.BrokerConfig()
+	if bURL == "" {
+		if v, _ := s.store.GetSetting("broker_url"); strings.TrimSpace(v) != "" {
+			bURL = strings.TrimRight(strings.TrimSpace(v), "/")
+		}
+		if t, _ := s.store.GetSetting("broker_token"); strings.TrimSpace(t) != "" {
+			bTok = strings.TrimSpace(t)
+		}
+	}
+	if bURL == "" {
+		writeError(w, http.StatusBadRequest, "broker URL not configured")
+		return
+	}
+	raw, _ := io.ReadAll(r.Body)
+	req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, bURL+"/api/broker/workers/"+id+"/pause", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if bTok != "" {
+		req.Header.Set("Authorization", "Bearer "+bTok)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 func (s *Server) handleListLocks(w http.ResponseWriter, r *http.Request) {

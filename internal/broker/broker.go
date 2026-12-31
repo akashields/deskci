@@ -1,0 +1,376 @@
+package broker
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+)
+
+// WorkerInfo describes a developer machine's shared worker registered with the broker.
+type WorkerInfo struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Hostname     string            `json:"hostname"`
+	OS           string            `json:"os"`
+	Arch         string            `json:"arch"`
+	Slots        int               `json:"slots"`
+	BusySlots    int               `json:"busySlots"`
+	Tags         []string          `json:"tags,omitempty"`
+	Capabilities map[string]string `json:"capabilities,omitempty"`
+	Paused       bool              `json:"paused"`
+	PausedUntil  *time.Time        `json:"pausedUntil,omitempty"`
+	CPUPct       float64           `json:"cpuPct"`
+	FreeRAMMB    uint64            `json:"freeRamMB"`
+	MaxCPU       float64           `json:"maxCpu"`
+	MinFreeRAMMB uint64            `json:"minFreeRamMB"`
+	Online       bool              `json:"online"`
+	LastSeenAt   time.Time         `json:"lastSeenAt"`
+}
+
+// ConnectDirective tells an idle pool worker to dial out directly to a requesting orchestrator.
+type ConnectDirective struct {
+	LeaseID         string `json:"leaseId"`
+	OrchestratorURL string `json:"orchestratorUrl"`
+	RunID           string `json:"runId"`
+	JobID           string `json:"jobId"`
+}
+
+// LeaseRequest is sent by a developer's local orchestrator for a queued sources:sync job.
+type LeaseRequest struct {
+	OrchestratorURL string   `json:"orchestratorUrl"`
+	RunID           string   `json:"runId"`
+	JobID           string   `json:"jobId"`
+	Demands         []string `json:"demands,omitempty"`
+}
+
+type workerConn struct {
+	info WorkerInfo
+	conn *websocket.Conn
+	mu   sync.Mutex
+}
+
+type Server struct {
+	token    string
+	mu       sync.Mutex
+	workers  map[string]*workerConn
+	upgrader websocket.Upgrader
+	mux      *http.ServeMux
+}
+
+func NewServer(token string) *Server {
+	s := &Server{
+		token:   strings.TrimSpace(token),
+		workers: make(map[string]*workerConn),
+		upgrader: websocket.Upgrader{
+			CheckOrigin: func(r *http.Request) bool { return true },
+		},
+		mux: http.NewServeMux(),
+	}
+	s.routes()
+	return s
+}
+
+func (s *Server) Handler() http.Handler {
+	return s.mux
+}
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	s.mux.HandleFunc("GET /api/broker/workers", s.withAuth(s.handleListWorkers))
+	s.mux.HandleFunc("GET /api/broker/workers/{id}/ws", s.withAuth(s.handleWorkerWS))
+	s.mux.HandleFunc("POST /api/broker/workers/{id}/heartbeat", s.withAuth(s.handleHeartbeat))
+	s.mux.HandleFunc("POST /api/broker/workers/{id}/pause", s.withAuth(s.handlePauseWorker))
+	s.mux.HandleFunc("POST /api/broker/lease", s.withAuth(s.handleLease))
+}
+
+func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.token == "" {
+			next(w, r)
+			return
+		}
+		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if got == "" {
+			got = r.URL.Query().Get("token")
+		}
+		if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or missing broker token"})
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) handleListWorkers(w http.ResponseWriter, r *http.Request) {
+	now := time.Now().UTC()
+	s.mu.Lock()
+	out := make([]WorkerInfo, 0, len(s.workers))
+	for _, wc := range s.workers {
+		info := wc.info
+		if info.Paused && info.PausedUntil != nil && now.After(*info.PausedUntil) {
+			info.Paused = false
+			info.PausedUntil = nil
+			wc.info.Paused = false
+			wc.info.PausedUntil = nil
+		}
+		out = append(out, info)
+	}
+	s.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	writeJSON(w, http.StatusOK, map[string]any{"workers": out})
+}
+
+func (s *Server) handleWorkerWS(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if id == "" {
+		id = uuid.NewString()[:8]
+	}
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	// Expect initial registration message containing WorkerInfo JSON
+	var info WorkerInfo
+	if err := conn.ReadJSON(&info); err != nil {
+		return
+	}
+	if info.ID == "" {
+		info.ID = id
+	}
+	if info.Slots <= 0 {
+		info.Slots = 1
+	}
+	info.Online = true
+	info.LastSeenAt = time.Now().UTC()
+
+	wc := &workerConn{info: info, conn: conn}
+	s.mu.Lock()
+	s.workers[info.ID] = wc
+	s.mu.Unlock()
+	log.Printf("[broker] worker registered: %s (%s, os=%s/%s, slots=%d)", info.Name, info.Hostname, info.OS, info.Arch, info.Slots)
+
+	defer func() {
+		s.mu.Lock()
+		if cur, ok := s.workers[info.ID]; ok && cur == wc {
+			delete(s.workers, info.ID)
+		}
+		s.mu.Unlock()
+		log.Printf("[broker] worker disconnected: %s", info.Name)
+	}()
+
+	// Keep reading heartbeat updates until socket closes
+	for {
+		var hb WorkerInfo
+		if err := conn.ReadJSON(&hb); err != nil {
+			return
+		}
+		s.mu.Lock()
+		wc.info.BusySlots = hb.BusySlots
+		wc.info.CPUPct = hb.CPUPct
+		wc.info.FreeRAMMB = hb.FreeRAMMB
+		wc.info.Paused = hb.Paused
+		wc.info.PausedUntil = hb.PausedUntil
+		wc.info.LastSeenAt = time.Now().UTC()
+		s.mu.Unlock()
+	}
+}
+
+func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var hb struct {
+		BusySlots   int        `json:"busySlots"`
+		CPUPct      float64    `json:"cpuPct"`
+		FreeRAMMB   uint64     `json:"freeRamMB"`
+		Paused      bool       `json:"paused"`
+		PausedUntil *time.Time `json:"pausedUntil,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&hb); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	wc, ok := s.workers[id]
+	if ok {
+		wc.info.BusySlots = hb.BusySlots
+		wc.info.CPUPct = hb.CPUPct
+		wc.info.FreeRAMMB = hb.FreeRAMMB
+		wc.info.Paused = hb.Paused
+		wc.info.PausedUntil = hb.PausedUntil
+		wc.info.LastSeenAt = time.Now().UTC()
+	}
+	s.mu.Unlock()
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "worker not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, wc.info)
+}
+
+func (s *Server) handlePauseWorker(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Paused          bool `json:"paused"`
+		DurationMinutes int  `json:"durationMinutes,omitempty"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	wc, ok := s.workers[id]
+	if !ok {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "worker not found"})
+		return
+	}
+	wc.info.Paused = body.Paused
+	if body.Paused && body.DurationMinutes > 0 {
+		until := time.Now().UTC().Add(time.Duration(body.DurationMinutes) * time.Minute)
+		wc.info.PausedUntil = &until
+	} else {
+		wc.info.PausedUntil = nil
+	}
+	infoCopy := wc.info
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, infoCopy)
+}
+
+func (s *Server) handleLease(w http.ResponseWriter, r *http.Request) {
+	var req LeaseRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if strings.TrimSpace(req.OrchestratorURL) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "orchestratorUrl is required"})
+		return
+	}
+
+	now := time.Now().UTC()
+	s.mu.Lock()
+	var best *workerConn
+	for _, wc := range s.workers {
+		if !wc.info.Online {
+			continue
+		}
+		if wc.info.Paused {
+			if wc.info.PausedUntil != nil && now.After(*wc.info.PausedUntil) {
+				wc.info.Paused = false
+				wc.info.PausedUntil = nil
+			} else {
+				continue
+			}
+		}
+		// Enforce host CPU/RAM guardrails at broker level so overloaded devs are never bothered
+		if wc.info.MaxCPU > 0 && wc.info.CPUPct > wc.info.MaxCPU {
+			continue
+		}
+		if wc.info.MinFreeRAMMB > 0 && wc.info.FreeRAMMB > 0 && wc.info.FreeRAMMB < wc.info.MinFreeRAMMB {
+			continue
+		}
+		if wc.info.BusySlots >= wc.info.Slots {
+			continue
+		}
+		if !workerMatchesDemands(wc.info, req.Demands) {
+			continue
+		}
+		if best == nil || wc.info.BusySlots < best.info.BusySlots {
+			best = wc
+		}
+	}
+	if best == nil {
+		s.mu.Unlock()
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no eligible idle pool worker available"})
+		return
+	}
+	directive := ConnectDirective{
+		LeaseID:         uuid.NewString()[:8],
+		OrchestratorURL: req.OrchestratorURL,
+		RunID:           req.RunID,
+		JobID:           req.JobID,
+	}
+	best.info.BusySlots++
+	workerInfo := best.info
+	s.mu.Unlock()
+
+	best.mu.Lock()
+	err := best.conn.WriteJSON(directive)
+	best.mu.Unlock()
+	if err != nil {
+		s.mu.Lock()
+		if best.info.BusySlots > 0 {
+			best.info.BusySlots--
+		}
+		s.mu.Unlock()
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": fmt.Sprintf("failed to notify worker: %v", err)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"leased":  true,
+		"leaseId": directive.LeaseID,
+		"worker":  workerInfo,
+	})
+}
+
+func workerMatchesDemands(w WorkerInfo, demands []string) bool {
+	if len(demands) == 0 {
+		return true
+	}
+	tags := map[string]bool{}
+	for _, t := range w.Tags {
+		tags[strings.ToLower(t)] = true
+	}
+	caps := map[string]string{
+		"os":       strings.ToLower(w.OS),
+		"arch":     strings.ToLower(w.Arch),
+		"hostname": strings.ToLower(w.Hostname),
+	}
+	for k, v := range w.Capabilities {
+		caps[strings.ToLower(k)] = strings.ToLower(v)
+	}
+	for _, d := range demands {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		if strings.Contains(d, "=") {
+			p := strings.SplitN(d, "=", 2)
+			k := strings.ToLower(strings.TrimSpace(p[0]))
+			v := strings.ToLower(strings.TrimSpace(p[1]))
+			if k == "tag" {
+				if !tags[v] {
+					return false
+				}
+				continue
+			}
+			if caps[k] != v {
+				return false
+			}
+		} else {
+			ld := strings.ToLower(d)
+			if !tags[ld] && caps[ld] == "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}

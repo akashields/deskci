@@ -536,6 +536,18 @@ deskci agent service install --server http://127.0.0.1:5050 --name win-svc-1 --s
 deskci agent service start --name win-svc-1
 deskci agent service status --name win-svc-1
 
+# Shared Worker Pool Broker (e.g. lightweight AKS container via deploy/broker/Dockerfile)
+deskci broker --listen 0.0.0.0:5060 --token <shared-secret>
+
+# Register a dev machine's shared worker with guardrails (CPU/RAM opt-out + temp auto-cleanup)
+deskci agent run --broker http://deskci-broker.internal:5060 --token <shared-secret> --slots 2 --max-cpu 70 --min-free-ram-mb 2048
+
+# Pause / Resume / Evict borrowed work on the host dev machine (zero-CGO localhost control API at 127.0.0.1:5077)
+deskci agent pause --minutes 60
+deskci agent resume
+deskci agent evict            # Terminates borrowed jobs; orchestrators auto-requeue them!
+deskci agent status
+
 # Trigger targeted or downstream-impact builds against the active pipeline
 deskci run --target App_BillingWeb,App_OrderPortal
 deskci run --from Lib_Data --param configuration=Release --fail-fast

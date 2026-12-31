@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/akashields/deskci/internal/agent"
+	"github.com/akashields/deskci/internal/broker"
 	"github.com/akashields/deskci/internal/pipeline"
 	"github.com/akashields/deskci/internal/protocol"
 	"github.com/akashields/deskci/internal/runner"
@@ -42,6 +43,7 @@ func main() {
 		newUpCmd(),
 		newServerCmd(),
 		newAgentCmd(),
+		newBrokerCmd(),
 		newRunCmd(),
 		newValidateCmd(),
 		newSchemaCmd(),
@@ -215,14 +217,31 @@ func newAgentCmd() *cobra.Command {
 		Short: "Run and manage DeskCI build agents",
 	}
 
-	var serverURL, name string
+	var serverURL, name, brokerURL, brokerToken, controlListen string
 	var slots int
+	var maxCPU float64
+	var minFreeRAMMB uint64
 	var tags, pathMaps []string
 
 	runCmd := &cobra.Command{
 		Use:   "run",
-		Short: "Connect an agent to a DeskCI orchestrator and execute jobs",
+		Short: "Connect an agent to a DeskCI orchestrator (or shared broker pool) and execute jobs",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if strings.TrimSpace(brokerURL) != "" {
+				ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+				defer stop()
+				pw := agent.NewPoolWorker(agent.PoolConfig{
+					BrokerURL:     brokerURL,
+					Token:         brokerToken,
+					ControlListen: controlListen,
+					Name:          name,
+					Slots:         slots,
+					Tags:          tags,
+					MaxCPU:        maxCPU,
+					MinFreeRAMMB:  minFreeRAMMB,
+				})
+				return pw.Run(ctx)
+			}
 			return agent.RunAsServiceIfManaged(agent.Config{
 				ServerURL: serverURL,
 				Name:      name,
@@ -234,10 +253,70 @@ func newAgentCmd() *cobra.Command {
 	}
 
 	runCmd.Flags().StringVarP(&serverURL, "server", "s", "http://127.0.0.1:5050", "Orchestrator server URL")
+	runCmd.Flags().StringVar(&brokerURL, "broker", "", "Shared DeskCI broker URL to register as a pool worker (e.g. http://deskci-broker:5060)")
+	runCmd.Flags().StringVar(&brokerToken, "token", os.Getenv("DESKCI_BROKER_TOKEN"), "Shared broker auth token (env: DESKCI_BROKER_TOKEN)")
+	runCmd.Flags().StringVar(&controlListen, "control-listen", "127.0.0.1:5077", "Localhost control API address for pause/resume/evict")
+	runCmd.Flags().Float64Var(&maxCPU, "max-cpu", 70, "Auto-pause accepting borrowed pool jobs above this CPU %")
+	runCmd.Flags().Uint64Var(&minFreeRAMMB, "min-free-ram-mb", 2048, "Auto-pause accepting borrowed pool jobs below this free RAM (MB)")
 	runCmd.Flags().StringVarP(&name, "name", "n", "", "Display name for this agent")
 	runCmd.Flags().IntVar(&slots, "slots", 2, "Concurrent job slots on this agent")
 	runCmd.Flags().StringSliceVar(&tags, "tags", nil, "Capability tags (e.g. vs2022,dotnet10,biztalk)")
 	runCmd.Flags().StringSliceVar(&pathMaps, "path-map", nil, "Path prefix rewrite for WSL/Linux (e.g. C:\\TFS=/mnt/c/TFS)")
+
+	// Host control CLI commands (talk to local agent control API — zero-CGO tray-friendly)
+	controlCall := func(method, path, body string) error {
+		url := "http://" + strings.TrimPrefix(strings.TrimPrefix(controlListen, "http://"), "https://") + path
+		req, err := http.NewRequest(method, url, strings.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return fmt.Errorf("cannot reach local agent control API at %s: %w", url, err)
+		}
+		defer resp.Body.Close()
+		out, _ := io.ReadAll(resp.Body)
+		fmt.Println(string(out))
+		return nil
+	}
+	var pauseMinutes int
+	pauseCmd := &cobra.Command{
+		Use:   "pause",
+		Short: "Pause sharing this machine's pool worker with remote developers",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return controlCall(http.MethodPost, "/pause", fmt.Sprintf(`{"minutes":%d}`, pauseMinutes))
+		},
+	}
+	pauseCmd.Flags().IntVar(&pauseMinutes, "minutes", 60, "Auto-resume after N minutes (0 = until resumed)")
+	pauseCmd.Flags().StringVar(&controlListen, "control-listen", "127.0.0.1:5077", "Local agent control API address")
+
+	resumeCmd := &cobra.Command{
+		Use:   "resume",
+		Short: "Resume sharing this machine's pool worker",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return controlCall(http.MethodPost, "/resume", `{}`)
+		},
+	}
+	resumeCmd.Flags().StringVar(&controlListen, "control-listen", "127.0.0.1:5077", "Local agent control API address")
+
+	evictCmd := &cobra.Command{
+		Use:   "evict",
+		Short: "Immediately evict all borrowed jobs (orchestrators auto-requeue them)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return controlCall(http.MethodPost, "/evict", `{}`)
+		},
+	}
+	evictCmd.Flags().StringVar(&controlListen, "control-listen", "127.0.0.1:5077", "Local agent control API address")
+
+	statusCmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show local pool worker sharing status",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return controlCall(http.MethodGet, "/status", "")
+		},
+	}
+	statusCmd.Flags().StringVar(&controlListen, "control-listen", "127.0.0.1:5077", "Local agent control API address")
 
 	// Cross-platform OS service management (Windows Service / Linux systemd)
 	var svcName, svcDisplay string
@@ -270,8 +349,24 @@ func newAgentCmd() *cobra.Command {
 	svcCmd.Flags().StringSliceVar(&tags, "tags", nil, "Capability tags (e.g. vs2022,dotnet10,biztalk)")
 	svcCmd.Flags().StringSliceVar(&pathMaps, "path-map", nil, "Path prefix rewrite for WSL/Linux (e.g. C:\\TFS=/mnt/c/TFS)")
 
-	agentCmd.AddCommand(runCmd, svcCmd)
+	agentCmd.AddCommand(runCmd, svcCmd, pauseCmd, resumeCmd, evictCmd, statusCmd)
 	return agentCmd
+}
+
+func newBrokerCmd() *cobra.Command {
+	var listen, token string
+	cmd := &cobra.Command{
+		Use:   "broker",
+		Short: "Run the lightweight DeskCI registration/pool broker (for sharing idle dev workers)",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			srv := broker.NewServer(token)
+			log.Printf("DeskCI Pool Broker listening on http://%s (auth=%v)", listen, strings.TrimSpace(token) != "")
+			return http.ListenAndServe(listen, srv.Handler())
+		},
+	}
+	cmd.Flags().StringVar(&listen, "listen", "0.0.0.0:5060", "HTTP listen address")
+	cmd.Flags().StringVar(&token, "token", os.Getenv("DESKCI_BROKER_TOKEN"), "Shared pre-shared token (env: DESKCI_BROKER_TOKEN)")
+	return cmd
 }
 
 func parsePathMaps(pathMaps []string) []runner.PathMapping {
