@@ -56,7 +56,7 @@ func main() {
 }
 
 func newUpCmd() *cobra.Command {
-	var file, pipelinesDir, workspace, dataDir, listen string
+	var file, pipelinesDir, workspace, dataDir, listen, publicURL string
 	var wslDistro, wslBinary string
 	var workers, wslSlots int
 	var tags, wslPathMaps []string
@@ -73,7 +73,7 @@ func newUpCmd() *cobra.Command {
 			defer cleanupLogs()
 			var cfgHasPaths bool
 			if fileCfg != nil {
-				cfgHasPaths = applyUpConfig(cmd, fileCfg, &file, &pipelinesDir, &workspace, &dataDir, &listen, &workers, &tags, &openBrowser, &autoRun, &wslDistro, &wslSlots, &wslBinary, &wslPathMaps)
+				cfgHasPaths = applyUpConfig(cmd, fileCfg, &file, &pipelinesDir, &workspace, &dataDir, &listen, &publicURL, &workers, &tags, &openBrowser, &autoRun, &wslDistro, &wslSlots, &wslBinary, &wslPathMaps)
 				log.Printf("Loaded config from %s", fileCfg.SourcePath)
 			}
 			if dataDir == "" {
@@ -92,6 +92,9 @@ func newUpCmd() *cobra.Command {
 			file, pipelinesDir, workspace = initStartupPaths(cmd, st, dataDir, file, pipelinesDir, workspace, cfgHasPaths)
 
 			serverURL := "http://" + normalizeClientHost(listen)
+			if strings.TrimSpace(publicURL) != "" {
+				serverURL = strings.TrimRight(strings.TrimSpace(publicURL), "/")
+			}
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
 			if pipelinesDir != "" || file != "" || workspace != "" {
 				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
@@ -155,6 +158,7 @@ func newUpCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Source code workspace root directory")
 	cmd.Flags().StringVar(&dataDir, "data", "", "Central DeskCI home directory for SQLite DB, managed pipelines & logs (default ~/.deskci; env: DESKCI_HOME)")
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:5050", "HTTP listen address (use 0.0.0.0:5050 for LAN agents)")
+	cmd.Flags().StringVar(&publicURL, "public-url", "", "External/routable base URL advertised to remote agents and broker leases (e.g. http://vm114.corp.local:5050)")
 	cmd.Flags().IntVar(&workers, "workers", 4, "Number of concurrent local worker slots")
 	cmd.Flags().StringSliceVar(&tags, "tags", nil, "Additional capability tags for the local worker")
 	cmd.Flags().BoolVar(&openBrowser, "open", false, "Open the Web UI in your default browser")
@@ -167,7 +171,7 @@ func newUpCmd() *cobra.Command {
 }
 
 func newServerCmd() *cobra.Command {
-	var file, pipelinesDir, workspace, dataDir, listen string
+	var file, pipelinesDir, workspace, dataDir, listen, publicURL string
 
 	cmd := &cobra.Command{
 		Use:   "server",
@@ -180,7 +184,7 @@ func newServerCmd() *cobra.Command {
 			defer cleanupLogs()
 			var cfgHasPaths bool
 			if fileCfg != nil {
-				cfgHasPaths = applyServerConfig(cmd, fileCfg, &file, &pipelinesDir, &workspace, &dataDir, &listen)
+				cfgHasPaths = applyServerConfig(cmd, fileCfg, &file, &pipelinesDir, &workspace, &dataDir, &listen, &publicURL)
 				log.Printf("Loaded config from %s", fileCfg.SourcePath)
 			}
 			if dataDir == "" {
@@ -199,6 +203,9 @@ func newServerCmd() *cobra.Command {
 			file, pipelinesDir, workspace = initStartupPaths(cmd, st, dataDir, file, pipelinesDir, workspace, cfgHasPaths)
 
 			serverURL := "http://" + normalizeClientHost(listen)
+			if strings.TrimSpace(publicURL) != "" {
+				serverURL = strings.TrimRight(strings.TrimSpace(publicURL), "/")
+			}
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
 			if pipelinesDir != "" || file != "" || workspace != "" {
 				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
@@ -229,6 +236,7 @@ func newServerCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&workspace, "workspace", "w", "", "Default source code workspace directory")
 	cmd.Flags().StringVar(&dataDir, "data", "", "Data directory for SQLite DB & logs")
 	cmd.Flags().StringVar(&listen, "listen", "0.0.0.0:5050", "HTTP listen address")
+	cmd.Flags().StringVar(&publicURL, "public-url", "", "External/routable base URL advertised to remote agents and broker leases (e.g. http://vm114.corp.local:5050)")
 	return cmd
 }
 
@@ -796,7 +804,7 @@ func loadConfigWithLogs() (*config.FileConfig, func(), error) {
 func applyUpConfig(
 	cmd *cobra.Command,
 	cfg *config.FileConfig,
-	file, pipelinesDir, workspace, dataDir, listen *string,
+	file, pipelinesDir, workspace, dataDir, listen, publicURL *string,
 	workers *int,
 	tags *[]string,
 	openBrowser, autoRun *bool,
@@ -824,6 +832,9 @@ func applyUpConfig(
 	}
 	if !cmd.Flags().Changed("listen") && u.Listen != "" {
 		*listen = u.Listen
+	}
+	if !cmd.Flags().Changed("public-url") && u.PublicURL != "" {
+		*publicURL = u.PublicURL
 	}
 	if !cmd.Flags().Changed("workers") && u.Workers != nil {
 		*workers = *u.Workers
@@ -855,7 +866,7 @@ func applyUpConfig(
 func applyServerConfig(
 	cmd *cobra.Command,
 	cfg *config.FileConfig,
-	file, pipelinesDir, workspace, dataDir, listen *string,
+	file, pipelinesDir, workspace, dataDir, listen, publicURL *string,
 ) bool {
 	s := cfg.Server
 	var hasPaths bool
@@ -876,6 +887,9 @@ func applyServerConfig(
 	}
 	if !cmd.Flags().Changed("listen") && s.Listen != "" {
 		*listen = s.Listen
+	}
+	if !cmd.Flags().Changed("public-url") && s.PublicURL != "" {
+		*publicURL = s.PublicURL
 	}
 	return hasPaths
 }

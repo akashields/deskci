@@ -773,18 +773,20 @@ agent:
 # Settings for `deskci server`
 server:
   listen: 0.0.0.0:5050
+  publicUrl: http://vm114.corp.local:5050
   dataDir: ./data
   pipelinesDir: ./pipelines
-  workspace: C:\src
+  workspaceDir: C:\src   # alias: workspace
   file: deskci.yml
 
 # Settings for `deskci up`
 up:
   listen: 127.0.0.1:5050
+  publicUrl: http://vm114.corp.local:5050
   workers: 4
   dataDir: ./data
   pipelinesDir: ./pipelines
-  workspace: C:\src
+  workspaceDir: C:\src   # alias: workspace
   file: deskci.yml
   tags: [local]
   open: false

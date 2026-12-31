@@ -46,6 +46,7 @@ type AgentConfig struct {
 
 type ServerConfig struct {
 	Listen       string `yaml:"listen"`
+	PublicURL    string `yaml:"publicUrl"`
 	DataDir      string `yaml:"dataDir"`
 	PipelinesDir string `yaml:"pipelinesDir"`
 	Workspace    string `yaml:"workspace"`
@@ -62,6 +63,7 @@ func (c ServerConfig) EffectiveWorkspace() string {
 
 type UpConfig struct {
 	Listen       string   `yaml:"listen"`
+	PublicURL    string   `yaml:"publicUrl"`
 	DataDir      string   `yaml:"dataDir"`
 	PipelinesDir string   `yaml:"pipelinesDir"`
 	Workspace    string   `yaml:"workspace"`
