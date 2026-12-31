@@ -66,6 +66,9 @@ type JobAssignment struct {
 	WorkingDirectory string              `json:"workingDirectory,omitempty"`
 	ArtifactsDir     string              `json:"artifactsDir"`
 	ServerURL        string              `json:"serverUrl"`
+	OrchestratorHost string              `json:"orchestratorHost,omitempty"`
+	Sources          string              `json:"sources,omitempty"`
+	SyncPaths        []string            `json:"syncPaths,omitempty"`
 	Variables        map[string]string   `json:"variables"`
 	ToolPaths        []string            `json:"toolPaths,omitempty"`
 	TimeoutMinutes   int                 `json:"timeoutMinutes"`

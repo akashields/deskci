@@ -58,6 +58,21 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 	wsDir := applyPathMaps(job.WorkspaceDir, pathMaps)
 	artDir := applyPathMaps(job.ArtifactsDir, pathMaps)
 
+	// If job opted into sources: sync and we are executing on a remote host,
+	// download & extract the orchestrator's sources.zip into a clean local temp workspace.
+	localHost, _ := os.Hostname()
+	isRemoteHost := job.OrchestratorHost != "" && localHost != "" && !strings.EqualFold(localHost, job.OrchestratorHost)
+	if strings.EqualFold(job.Sources, "sync") && isRemoteHost && job.ServerURL != "" {
+		syncedDir, syncErr := downloadAndExtractSources(ctx, job.ServerURL, job.RunID, job.JobID)
+		if syncErr != nil {
+			return JobResult{Status: "failed", ExitCode: 1, ErrorMsg: fmt.Sprintf("source sync failed: %v", syncErr)}
+		}
+		wsDir = syncedDir
+		if !filepath.IsAbs(artDir) || len(pathMaps) == 0 {
+			artDir = filepath.Join(wsDir, "artifacts")
+		}
+	}
+
 	vars := make(map[string]string, len(job.Variables)+4)
 	for k, v := range job.Variables {
 		vars[k] = v
@@ -1017,6 +1032,73 @@ func expandVars(s string, vars map[string]string) string {
 		}
 		return match
 	})
+}
+
+func downloadAndExtractSources(ctx context.Context, serverURL, runID, jobID string) (string, error) {
+	destDir := filepath.Join(os.TempDir(), "deskci-src", fmt.Sprintf("%s-%s", runID, jobID))
+	_ = os.RemoveAll(destDir)
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return "", err
+	}
+	zipURL := fmt.Sprintf("%s/api/runs/%s/jobs/%s/sources.zip", strings.TrimRight(serverURL, "/"), runID, jobID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, zipURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, zipURL)
+	}
+	tmpZip := filepath.Join(destDir, ".sources.zip")
+	f, err := os.Create(tmpZip)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		f.Close()
+		return "", err
+	}
+	f.Close()
+	defer os.Remove(tmpZip)
+
+	zr, err := zip.OpenReader(tmpZip)
+	if err != nil {
+		return "", err
+	}
+	defer zr.Close()
+	for _, zf := range zr.File {
+		target := filepath.Join(destDir, filepath.FromSlash(zf.Name))
+		if !strings.HasPrefix(filepath.Clean(target), filepath.Clean(destDir)) {
+			continue
+		}
+		if zf.FileInfo().IsDir() {
+			_ = os.MkdirAll(target, 0o755)
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return "", err
+		}
+		rc, err := zf.Open()
+		if err != nil {
+			return "", err
+		}
+		out, err := os.Create(target)
+		if err != nil {
+			rc.Close()
+			return "", err
+		}
+		_, err = io.Copy(out, rc)
+		rc.Close()
+		out.Close()
+		if err != nil {
+			return "", err
+		}
+	}
+	return destDir, nil
 }
 
 func applyPathMaps(p string, maps []PathMapping) string {

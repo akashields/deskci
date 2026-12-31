@@ -141,6 +141,8 @@ stages:
 | `dependsOn` | `string \| string[]` | No | Upstream **job IDs or stage IDs** (can cross stages for max parallelism). |
 | `locks` | `string \| string[]` | No | Named locks acquired atomically before leasing the job (deadlock-free). |
 | `demands` | `string \| string[]` | No | Agent routing rules: `os=windows`, `os=linux`, `arch=amd64`, `tag=biztalk`, `dotnet=10.0.405`, or bare tag `vs2022`. |
+| `sources` | `string` | No | Remote agent source mode: **`local`** (default — same-host agents only; multiple agents on the same machine all match), **`pre-synced`** (any agent; assumes workspace exists on remote via checkout/`--path-map`), or **`sync`** (any agent; orchestrator zips & serves `syncPaths:` automatically to remote agents). |
+| `syncPaths` | `string \| string[]` | No | Optional relative folders/globs zipped when `sources: sync` (defaults to the whole workspace, skipping `bin/`, `obj/`, `.git/`, `.deskci/`, `node_modules/`, `artifacts/`, `packages/`). |
 | `inputs` | `string \| string[]` | No | Content-hash caching globs (supports `**`, e.g. `src/Billing/**`). Skips unchanged jobs as `cached` on TFVC, Git, or plain folders! Bypass per run with `--no-cache`. |
 | `condition` | `string` | No | Job execution condition (`true`, `false`, `eq(a,b)`, `ne(a,b)`). |
 | `workingDirectory` | `string` | No | Relative to the pipeline's `workspaceDir` (or absolute). |

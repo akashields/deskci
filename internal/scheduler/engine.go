@@ -1224,8 +1224,8 @@ func (e *Engine) dispatchLocked() {
 			}
 			spec := ar.pipeline.Jobs[jid]
 
-			// Find a matching online, non-drained agent with a free slot
-			ag, slotIdx := e.findAvailableAgentLocked(spec.Demands)
+			// Find a matching online, non-drained agent with a free slot (honoring job sources: mode)
+			ag, slotIdx := e.findAvailableAgentLocked(spec.Demands, spec.Sources)
 			if ag == nil {
 				continue
 			}
@@ -1267,6 +1267,9 @@ func (e *Engine) dispatchLocked() {
 				WorkingDirectory: spec.WorkingDirectory,
 				ArtifactsDir:     ar.record.ArtifactsDir,
 				ServerURL:        e.serverURL,
+				OrchestratorHost: mustHostname(),
+				Sources:          spec.Sources,
+				SyncPaths:        spec.SyncPaths,
 				Variables:        jobVars,
 				ToolPaths:        combinedTools,
 				TimeoutMinutes:   spec.TimeoutMinutes,
@@ -1354,7 +1357,7 @@ func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[
 func (e *Engine) hasRemoteAgentLocked() bool {
 	localHost, _ := os.Hostname()
 	for _, ag := range e.agents {
-		if ag.record.Status != "online" {
+		if ag.record.Status != "online" || ag.record.Hostname == "" {
 			continue
 		}
 		if localHost == "" || !strings.EqualFold(ag.record.Hostname, localHost) {
@@ -1364,7 +1367,18 @@ func (e *Engine) hasRemoteAgentLocked() bool {
 	return false
 }
 
-func (e *Engine) findAvailableAgentLocked(demands []string) (*connectedAgent, int) {
+func mustHostname() string {
+	h, _ := os.Hostname()
+	return h
+}
+
+func (e *Engine) findAvailableAgentLocked(demands []string, sourcesMode string) (*connectedAgent, int) {
+	// Default sources mode is "local": only schedule on agents sharing the orchestrator's host
+	// (multiple agents on the same machine all match!). "pre-synced" and "sync" allow remote agents.
+	mode := strings.ToLower(strings.TrimSpace(sourcesMode))
+	localOnly := mode == "" || mode == "local"
+	localHost := mustHostname()
+
 	// Pick the least-loaded matching agent for balanced distribution
 	var best *connectedAgent
 	bestSlot := -1
@@ -1379,6 +1393,9 @@ func (e *Engine) findAvailableAgentLocked(demands []string) (*connectedAgent, in
 	for _, id := range agentIDs {
 		ag := e.agents[id]
 		if ag.record.Status != "online" || ag.record.Drained {
+			continue
+		}
+		if localOnly && localHost != "" && ag.record.Hostname != "" && !strings.EqualFold(ag.record.Hostname, localHost) {
 			continue
 		}
 		if len(ag.activeSlots) >= ag.record.Slots {

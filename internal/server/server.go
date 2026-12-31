@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -87,6 +88,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/runs/{id}/cancel", s.handleCancelRun)
 	s.mux.HandleFunc("POST /api/runs/{id}/retry", s.handleRetryRun)
 	s.mux.HandleFunc("POST /api/runs/{id}/jobs/{jobId}/retry", s.handleRetryJob)
+	s.mux.HandleFunc("GET /api/runs/{id}/jobs/{jobId}/sources.zip", s.handleGetJobSourcesZip)
 	s.mux.HandleFunc("GET /api/runs/{id}/jobs/{jobId}/logs", s.handleGetJobLogs)
 
 	s.mux.HandleFunc("GET /api/runs/{id}/artifacts", s.handleListArtifacts)
@@ -299,6 +301,117 @@ func (s *Server) handleRetryJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, run)
+}
+
+var skipSyncDirs = map[string]bool{
+	"bin": true, "obj": true, ".git": true, ".deskci": true,
+	"node_modules": true, "artifacts": true, "packages": true,
+}
+
+func (s *Server) handleGetJobSourcesZip(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("id")
+	jobID := r.PathValue("jobId")
+	rec, err := s.store.GetRun(runID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "run not found")
+		return
+	}
+	var dag pipeline.Pipeline
+	if err := json.Unmarshal([]byte(rec.DagJSON), &dag); err != nil {
+		writeError(w, http.StatusInternalServerError, "invalid run DAG")
+		return
+	}
+	jobSpec, ok := dag.Jobs[jobID]
+	if !ok {
+		writeError(w, http.StatusNotFound, "job not found")
+		return
+	}
+	wsDir := rec.WorkspaceDir
+	if wsDir == "" {
+		writeError(w, http.StatusBadRequest, "run has no workspaceDir")
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-sources.zip"`, jobID))
+
+	zw := zip.NewWriter(w)
+	defer zw.Close()
+
+	seen := map[string]bool{}
+	addFile := func(fullPath string) {
+		rel, err := filepath.Rel(wsDir, fullPath)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			return
+		}
+		slashRel := filepath.ToSlash(rel)
+		if seen[slashRel] {
+			return
+		}
+		seen[slashRel] = true
+		f, err := os.Open(fullPath)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		entry, err := zw.Create(slashRel)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(entry, f)
+	}
+
+	walkRoot := func(root string) {
+		_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if skipSyncDirs[strings.ToLower(d.Name())] {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			addFile(p)
+			return nil
+		})
+	}
+
+	if len(jobSpec.SyncPaths) == 0 {
+		walkRoot(wsDir)
+		return
+	}
+	for _, pat := range jobSpec.SyncPaths {
+		pat = strings.TrimSpace(pat)
+		if pat == "" {
+			continue
+		}
+		// Strip trailing /** so WalkDir handles arbitrary nesting cleanly
+		cleanPat := strings.TrimSuffix(filepath.ToSlash(pat), "/**")
+		full := cleanPat
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(wsDir, filepath.FromSlash(cleanPat))
+		}
+		if info, err := os.Stat(full); err == nil {
+			if info.IsDir() {
+				walkRoot(full)
+			} else {
+				addFile(full)
+			}
+			continue
+		}
+		if matches, err := filepath.Glob(full); err == nil {
+			for _, m := range matches {
+				if info, err := os.Stat(m); err == nil {
+					if info.IsDir() {
+						walkRoot(m)
+					} else {
+						addFile(m)
+					}
+				}
+			}
+		}
+	}
 }
 
 func (s *Server) handleGetJobLogs(w http.ResponseWriter, r *http.Request) {

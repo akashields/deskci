@@ -165,6 +165,8 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
   const [jobDeps, setJobDeps] = useState<string[]>([]);
   const [jobLocks, setJobLocks] = useState<string[]>([]);
   const [jobDemands, setJobDemands] = useState('os=windows');
+  const [jobSources, setJobSources] = useState<'local' | 'pre-synced' | 'sync'>('local');
+  const [jobSyncPaths, setJobSyncPaths] = useState('');
   const [jobInputs, setJobInputs] = useState('');
   const [jobWorkDir, setJobWorkDir] = useState('');
   const [jobTimeout, setJobTimeout] = useState('');
@@ -208,6 +210,9 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
       setJobDeps(toStringList(d.dependsOn));
       setJobLocks(toStringList(d.locks));
       setJobDemands(toCsv(d.demands));
+      const srcMode = String(d.sources ?? 'local').toLowerCase();
+      setJobSources(srcMode === 'pre-synced' || srcMode === 'sync' ? srcMode : 'local');
+      setJobSyncPaths(toCsv(d.syncPaths));
       setJobInputs(toCsv(d.inputs));
       setJobWorkDir(String(d.workingDirectory ?? ''));
       setJobTimeout(d.timeoutMinutes != null ? String(d.timeoutMinutes) : '');
@@ -552,6 +557,13 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
           const d = jobDemands.split(',').map((s) => s.trim()).filter(Boolean);
           if (d.length > 0) lines.push(`  demands: [${d.join(', ')}]`);
         }
+        if (jobSources !== 'local') {
+          lines.push(`  sources: ${jobSources}`);
+          if (jobSources === 'sync' && jobSyncPaths.trim()) {
+            const sp = jobSyncPaths.split(',').map((s) => s.trim()).filter(Boolean);
+            if (sp.length > 0) lines.push(`  syncPaths: [${sp.map((x) => `"${x}"`).join(', ')}]`);
+          }
+        }
         if (jobInputs.trim()) {
           const inp = jobInputs.split(',').map((s) => s.trim()).filter(Boolean);
           if (inp.length > 0) lines.push(`  inputs: [${inp.map((x) => `"${x}"`).join(', ')}]`);
@@ -620,7 +632,7 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
     helmRelease, helmChart, kubeContext, kubeNamespace, helmValues,
     k8sMode, k8sSecretName, k8sAcrServer, k8sPath,
     artName, artPath,
-    jobId, jobDisplayName, jobDeps, jobLocks, jobDemands, jobInputs, jobWorkDir, jobTimeout, jobCondition, jobContinueOnError, jobVars,
+    jobId, jobDisplayName, jobDeps, jobLocks, jobDemands, jobSources, jobSyncPaths, jobInputs, jobWorkDir, jobTimeout, jobCondition, jobContinueOnError, jobVars,
     stageId, stageDisplay, stageDeps, stageCondition, stageVars,
     context,
   ]);
@@ -1128,6 +1140,27 @@ export const SnippetAssistant: React.FC<SnippetAssistantProps> = ({
               </div>
             )}
             <div className="form-field"><label>Agent Demands (comma-separated)</label><input placeholder="os=windows, tag=vs2022" value={jobDemands} onChange={(e) => setJobDemands(e.target.value)} /></div>
+            <div className="form-field">
+              <label>Sources Mode</label>
+              <select
+                value={jobSources}
+                onChange={(e) => setJobSources(e.target.value as 'local' | 'pre-synced' | 'sync')}
+              >
+                <option value="local">local (default — same-host agents only)</option>
+                <option value="pre-synced">pre-synced (any agent; checkout/--path-map)</option>
+                <option value="sync">sync (any agent; auto-zip syncPaths)</option>
+              </select>
+            </div>
+            {jobSources === 'sync' && (
+              <div className="form-field">
+                <label>Sync Paths (comma-separated folders/globs, blank = whole workspace)</label>
+                <input
+                  placeholder="src/MyApp/**, Directory.Build.props"
+                  value={jobSyncPaths}
+                  onChange={(e) => setJobSyncPaths(e.target.value)}
+                />
+              </div>
+            )}
             <div className="form-field"><label>Inputs Cache Globs (comma-separated, optional)</label><input placeholder="src/MyApp/**, Directory.Build.props" value={jobInputs} onChange={(e) => setJobInputs(e.target.value)} /></div>
             <div className="form-field"><label>Working Directory (optional)</label><input value={jobWorkDir} onChange={(e) => setJobWorkDir(e.target.value)} placeholder="relative to workspaceDir" /></div>
             <div className="form-field"><label>Condition (optional)</label><input value={jobCondition} onChange={(e) => setJobCondition(e.target.value)} placeholder="e.g. eq(variables.foo, 'bar')" /></div>

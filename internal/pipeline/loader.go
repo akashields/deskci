@@ -350,6 +350,8 @@ func rawJobToJob(rj RawJobRef, stageID string, params map[string]any) *Job {
 		Locks:            cleanNonEmpty(substituteSlice(rj.Locks, params)),
 		Demands:          cleanNonEmpty(substituteSlice(rj.Demands, params)),
 		Inputs:           cleanNonEmpty(substituteSlice(rj.Inputs, params)),
+		Sources:          strings.ToLower(strings.TrimSpace(substituteString(rj.Sources, params))),
+		SyncPaths:        cleanNonEmpty(substituteSlice(rj.SyncPaths, params)),
 		ToolPaths:        cleanNonEmpty(substituteSlice(rj.Tools, params)),
 		WorkingDirectory: substituteString(rj.WorkingDirectory, params),
 		TimeoutMinutes:   rj.TimeoutMinutes,

@@ -41,6 +41,8 @@ type RawJobRef struct {
 	Locks            StringList        `yaml:"locks"`
 	Demands          StringList        `yaml:"demands"`
 	Inputs           StringList        `yaml:"inputs"`
+	Sources          string            `yaml:"sources"`   // local (default) | pre-synced | sync
+	SyncPaths        StringList        `yaml:"syncPaths"` // Optional relative folders/globs when sources: sync
 	Tools            StringList        `yaml:"tools"`
 	WorkingDirectory string            `yaml:"workingDirectory"`
 	TimeoutMinutes   int               `yaml:"timeoutMinutes"`
@@ -289,6 +291,8 @@ type Job struct {
 	Locks            []string          `json:"locks,omitempty"`
 	Demands          []string          `json:"demands,omitempty"`
 	Inputs           []string          `json:"inputs,omitempty"`
+	Sources          string            `json:"sources,omitempty"`
+	SyncPaths        []string          `json:"syncPaths,omitempty"`
 	ToolPaths        []string          `json:"tools,omitempty"`
 	WorkingDirectory string            `json:"workingDirectory,omitempty"`
 	TimeoutMinutes   int               `json:"timeoutMinutes,omitempty"`

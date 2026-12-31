@@ -100,6 +100,8 @@
         "locks": { "$ref": "#/definitions/stringOrList", "description": "Named locks acquired atomically before running." },
         "demands": { "$ref": "#/definitions/stringOrList", "description": "Agent capability requirements (e.g. os=windows, os=linux, tag=biztalk)." },
         "inputs": { "$ref": "#/definitions/stringOrList", "description": "File paths or globs (supports **). Unchanged inputs + upstream cache keys mark the job 'cached' instead of rebuilding (works on TFVC, Git, or plain folders)." },
+        "sources": { "type": "string", "enum": ["local", "pre-synced", "sync"], "default": "local", "description": "Controls remote agent eligibility and source transfer: 'local' (default, same-host agents only), 'pre-synced' (any agent; assumes workspace exists on remote via checkout/--path-map), or 'sync' (any agent; orchestrator zips & serves syncPaths to remote agents)." },
+        "syncPaths": { "$ref": "#/definitions/stringOrList", "description": "Optional relative folders/globs to include when sources: sync (defaults to whole workspace, skipping bin/obj/.git/.deskci/node_modules/artifacts/packages)." },
         "tools": { "$ref": "#/definitions/stringOrList", "description": "Directories prepended to PATH for all steps in this job." },
         "workingDirectory": { "type": "string" },
         "timeoutMinutes": { "type": "integer", "minimum": 1 },
