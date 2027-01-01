@@ -413,7 +413,7 @@ body.is-resizing, body.is-resizing * {
 }
 
 .editor-split { flex: 1; display: flex; min-height: 0; overflow: hidden; }
-.editor-input-pane { flex: 1; min-width: 120px; display: flex; flex-direction: column; border-right: 1px solid var(--border); overflow: hidden; }
+.editor-input-pane { flex: 1; min-width: 120px; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border); overflow: hidden; }
 .editor-preview-pane { flex: none; min-width: 160px; display: flex; flex-direction: column; overflow: hidden; }
 .preview-head {
   padding: 8px 14px; background: var(--surface); border-bottom: 1px solid var(--border);
@@ -434,9 +434,9 @@ body.is-resizing, body.is-resizing * {
 }
 
 /* Matrix Table Editor */
-.matrix-editor { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 18px; }
+.matrix-editor { flex: 1; min-height: 0; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 18px; }
 .matrix-empty { padding: 30px; text-align: center; }
-.matrix-block { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.matrix-block { flex-shrink: 0; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
 .matrix-block-head {
   padding: 10px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border);
   display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
