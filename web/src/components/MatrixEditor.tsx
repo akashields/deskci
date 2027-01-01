@@ -318,10 +318,10 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
             <table className="matrix-table">
               <thead>
                 <tr>
+                  <th style={{ width: 62 }}>Actions</th>
                   {block.columns.map((col) => (
                     <th key={col}>{col}</th>
                   ))}
-                  <th style={{ width: 68 }} />
                 </tr>
               </thead>
               <tbody>
@@ -337,6 +337,25 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
                         data-matrix-row={rowKey}
                         className={highlightedRow === rowKey ? 'matrix-row-focused' : undefined}
                       >
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                            <button
+                              type="button"
+                              className={`icon-btn ${isExpanded ? 'active' : ''}`}
+                              title="Edit matrix row parameters with template assistant"
+                              onClick={() => setExpandedRow(isExpanded ? null : rowKey)}
+                            >
+                              <SlidersHorizontal size={13} />
+                            </button>
+                            <button
+                              className="icon-btn danger"
+                              title="Delete row"
+                              onClick={() => deleteRow(block, rIdx)}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </td>
                         {block.columns.map((col) => {
                           if (LIST_COLS.has(col)) {
                             const vals = toStringArray(row[col]);
@@ -418,25 +437,6 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
                             </td>
                           );
                         })}
-                        <td>
-                          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-                            <button
-                              type="button"
-                              className={`icon-btn ${isExpanded ? 'active' : ''}`}
-                              title="Edit matrix row parameters with template assistant"
-                              onClick={() => setExpandedRow(isExpanded ? null : rowKey)}
-                            >
-                              <SlidersHorizontal size={13} />
-                            </button>
-                            <button
-                              className="icon-btn danger"
-                              title="Delete row"
-                              onClick={() => deleteRow(block, rIdx)}
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        </td>
                       </tr>
                       {isExpanded && (
                         <tr>
