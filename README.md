@@ -82,6 +82,35 @@ By default, DeskCI stores its database, logs, and managed pipeline configuration
 .\vscode-deskci\install.ps1
 ```
 
+### Build-Scoped NuGet V3 Feed & Azure Artifacts npm Proxy (`v0.5.0+`)
+
+Do **not** deploy a separate Python/sidecar NuGet server — DeskCI's orchestrator already hosts a run-scoped **NuGet V3 flat-container feed** and an **Azure Artifacts npm proxy** in pure Go.
+
+- **NuGet V3 feed URL (injected automatically into every job):** `DESKCI_NUGET_FEED_URL` / `$(DeskCI.NuGetFeedUrl)` → `http(s)://<orchestrator>/api/runs/<runId>/nuget/v3/index.json`
+- **Endpoints:**
+  - `GET /api/runs/{id}/nuget/v3/index.json`
+  - `GET /api/runs/{id}/nuget/v3/flatcontainer/{pkgid}/index.json`
+  - `GET /api/runs/{id}/nuget/v3/flatcontainer/{pkgid}/{version}/{file}`
+  - `GET /api/runs/{id}/nuget/stats`
+
+```xml
+<!-- Run-scoped NuGet.config -->
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="deskci-run" value="%DESKCI_NUGET_FEED_URL%" />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+</configuration>
+```
+
+```powershell
+# Or pass directly to dotnet restore (no NuGet.config change required)
+dotnet restore MySolution.sln --source "$(DeskCI.NuGetFeedUrl)" --source "https://api.nuget.org/v3/index.json"
+```
+
+- **Azure Artifacts npm proxy:** Set `DESKCI_AZURE_NPM_REGISTRY` and `DESKCI_AZURE_NPM_PAT` (or configure under **Settings → Azure Artifacts npm Proxy**). Every job receives `DESKCI_NPM_PROXY_URL` / `$(DeskCI.NpmProxyUrl)` pointing to `/api/runs/<runId>/npm/` — the PAT stays strictly on the orchestrator, tarballs are cached under `<dataDir>/cache/npm/`, and ephemeral `sources: sync` workspaces automatically rewrite `package-lock.json` and `.npmrc`.
+
 ### Convention-Based Startup Config (`deskci.config.yml`) & Multiple Windows Services
 
 To run multiple Windows services (or processes) from the same `deskci.exe` with different configs, place a **`deskci.config.yml`** in each service's startup (working) directory (`deskci.yml` remains reserved for pipeline definitions).
