@@ -443,3 +443,70 @@ stages:
 		t.Fatalf("expected downstream Build_QFrame dispatched immediately, got %+v", leased)
 	}
 }
+
+func TestHighVolumeWarningsDoNotBlockCompletion(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	yml := `
+name: High Volume Warnings Test
+stages:
+  - stage: Build
+    jobs:
+      - job: Build_ApiSharedLibrary
+        steps:
+          - { name: Download, pwsh: echo dl }
+          - { name: Restore, pwsh: echo restore }
+          - { name: Build, pwsh: echo build }
+          - { name: Publish, pwsh: echo pub }
+`
+	pFile := filepath.Join(dir, "deskci.yml")
+	if err := os.WriteFile(pFile, []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewEngine(st, "http://127.0.0.1:5050", pFile, dir)
+	s1 := &mockSender{}
+	eng.RegisterAgent(s1, protocol.RegisterPayload{
+		AgentID: "k8s-linux-1", Name: "k8s-linux-ab192451", OS: "linux", Arch: "amd64", Slots: 1, Ephemeral: true,
+	})
+	run, err := eng.StartRun(StartRunRequest{PipelineFile: pFile, WorkspaceDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", StepIndex: 0, Status: "succeeded"})
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", StepIndex: 1, Status: "succeeded"})
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", StepIndex: 2, Status: "running"})
+
+	entries := make([]store.LogEntry, 0, 2000)
+	for i := 0; i < 2000; i++ {
+		entries = append(entries, store.LogEntry{Seq: int64(i), StepIndex: 2, Stream: "stdout", Text: "warning CS8602: Dereference of a possibly null reference."})
+	}
+	eng.HandleLogBatch(protocol.LogBatchPayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", Entries: entries})
+	for i := 0; i < 500; i++ {
+		eng.HandleIssue(protocol.IssuePayload{
+			RunID: run.ID, JobID: "Build_ApiSharedLibrary",
+			Issue: store.Issue{Type: "warning", Message: "CS8602"},
+		})
+	}
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", StepIndex: 2, Status: "succeeded"})
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", StepIndex: 3, Status: "succeeded"})
+	eng.HandleJobComplete(protocol.JobCompletePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", Status: "succeeded", ExitCode: 0})
+
+	jobs, err := st.GetJobRuns(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jr := jobs[0]
+	if jr.Status != "succeeded" || jr.Steps[2].Status != "succeeded" || jr.Steps[3].Status != "succeeded" {
+		t.Fatalf("expected all succeeded, got job=%s steps=%+v", jr.Status, jr.Steps)
+	}
+	if len(jr.Issues) != maxPersistedIssuesPerJob {
+		t.Fatalf("expected issues capped at %d, got %d", maxPersistedIssuesPerJob, len(jr.Issues))
+	}
+}

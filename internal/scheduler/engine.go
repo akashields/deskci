@@ -1373,6 +1373,10 @@ func (e *Engine) HandleStepUpdate(p protocol.StepUpdatePayload) {
 	}
 	if p.Status == "succeeded" || p.Status == "failed" || p.Status == "skipped" || p.Status == "cancelled" {
 		st.FinishedAt = &ts
+		// Flush accumulated in-memory warning issues on step completion
+		_ = retryDBWrite(fmt.Sprintf("job %s/%s issues", p.RunID, p.JobID), func() error {
+			return e.store.UpdateJobRun(jr)
+		})
 	}
 	err := retryDBWrite(fmt.Sprintf("step %s/%s[%d]", p.RunID, p.JobID, p.StepIndex), func() error {
 		return e.store.UpdateStepRun(st)
@@ -1390,9 +1394,10 @@ func (e *Engine) HandleStepUpdate(p protocol.StepUpdatePayload) {
 }
 
 func (e *Engine) HandleLogBatch(b protocol.LogBatchPayload) {
-	for _, entry := range b.Entries {
-		_ = e.store.AppendLog(b.RunID, b.JobID, entry)
+	if len(b.Entries) == 0 {
+		return
 	}
+	_ = e.store.AppendLogs(b.RunID, b.JobID, b.Entries)
 	e.broadcast(protocol.UIEvent{
 		Type:  "log_batch",
 		RunID: b.RunID,
@@ -1400,6 +1405,8 @@ func (e *Engine) HandleLogBatch(b protocol.LogBatchPayload) {
 		Data:  b.Entries,
 	})
 }
+
+const maxPersistedIssuesPerJob = 200
 
 func (e *Engine) HandleIssue(p protocol.IssuePayload) {
 	e.mu.Lock()
@@ -1413,8 +1420,15 @@ func (e *Engine) HandleIssue(p protocol.IssuePayload) {
 		e.mu.Unlock()
 		return
 	}
-	jr.Issues = append(jr.Issues, p.Issue)
-	_ = e.store.UpdateJobRun(jr)
+	if len(jr.Issues) < maxPersistedIssuesPerJob {
+		jr.Issues = append(jr.Issues, p.Issue)
+	}
+	// Only write synchronously to SQLite for errors; warnings are flushed in batch
+	// on step completion and job_complete so thousands of MSBuild warnings never stall
+	// the agent WebSocket reader loop.
+	if strings.EqualFold(p.Issue.Type, "error") {
+		_ = e.store.UpdateJobRun(jr)
+	}
 	jrCopy := *jr
 	e.mu.Unlock()
 

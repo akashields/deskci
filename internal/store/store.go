@@ -782,8 +782,17 @@ func (s *Store) ListAgents() ([]AgentRecord, error) {
 	return out, nil
 }
 
-// AppendLog writes a log entry to the job's append-only JSONL file on disk.
+// AppendLog writes a single log entry to the job's append-only JSONL file on disk.
 func (s *Store) AppendLog(runID, jobID string, entry LogEntry) error {
+	return s.AppendLogs(runID, jobID, []LogEntry{entry})
+}
+
+// AppendLogs writes an entire batch of log entries to the job's JSONL file in a single
+// open/write/close cycle so high-volume compiler warnings never stall the agent WebSocket loop.
+func (s *Store) AppendLogs(runID, jobID string, entries []LogEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
 
@@ -798,11 +807,19 @@ func (s *Store) AppendLog(runID, jobID string, entry LogEntry) error {
 	}
 	defer f.Close()
 
-	b, err := json.Marshal(entry)
-	if err != nil {
-		return err
+	var buf []byte
+	for _, entry := range entries {
+		b, err := json.Marshal(entry)
+		if err != nil {
+			continue
+		}
+		buf = append(buf, b...)
+		buf = append(buf, '\n')
 	}
-	_, err = f.Write(append(b, '\n'))
+	if len(buf) == 0 {
+		return nil
+	}
+	_, err = f.Write(buf)
 	return err
 }
 
