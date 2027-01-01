@@ -45,10 +45,11 @@ var editableSettingKeys = map[string]string{
 	"dockerExe":     "docker_exe",
 	"helmExe":       "helm_exe",
 	"kubectlExe":    "kubectl_exe",
-	"brokerUrl":      "broker_url",
-	"brokerToken":    "broker_token",
-	"npmRegistryUrl": "npm_registry_url",
-	"npmPat":         "npm_pat",
+	"brokerUrl":          "broker_url",
+	"brokerToken":        "broker_token",
+	"nugetAllowInsecure": "nuget_allow_insecure",
+	"npmRegistryUrl":     "npm_registry_url",
+	"npmPat":             "npm_pat",
 }
 
 func (s *Server) registerSettingsRoutes() {
@@ -262,6 +263,23 @@ func (s *Server) buildSettingItems() []SettingItem {
 			Source:      s.settingSource("brokerToken"),
 			EnvVar:      "DESKCI_BROKER_TOKEN",
 			Placeholder: "Shared secret matching broker --token",
+		},
+		{
+			Key:         "nugetAllowInsecure",
+			Label:       "NuGet Allow Insecure HTTP Sources",
+			Description: "Set allowInsecureConnections=\"true\" on http:// feeds inside the auto-generated per-job NuGet.config (required by NuGet 10 / .NET 10 for HTTP feeds). Accepts true/false. https:// sources are never marked insecure.",
+			Group:       npmGroup,
+			Type:        "string",
+			Value: func() string {
+				if v := getToolSetting("nuget_allow_insecure", "DESKCI_NUGET_ALLOW_INSECURE"); v != "" {
+					return v
+				}
+				return "true"
+			}(),
+			Editable:    true,
+			Source:      s.settingSource("nugetAllowInsecure"),
+			EnvVar:      "DESKCI_NUGET_ALLOW_INSECURE",
+			Placeholder: "true",
 		},
 		{
 			Key:         "npmRegistryUrl",

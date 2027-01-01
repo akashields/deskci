@@ -96,4 +96,16 @@ func TestWriteGeneratedNuGetConfig(t *testing.T) {
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
 		t.Fatalf("expected temp NuGet.config cleaned up")
 	}
+
+	// Explicit DESKCI_NUGET_ALLOW_INSECURE=false omits allowInsecureConnections
+	vars["DESKCI_NUGET_ALLOW_INSECURE"] = "false"
+	cfgPath2, cleanup2 := writeGeneratedNuGetConfig(job, vars)
+	defer cleanup2()
+	b2, err := os.ReadFile(cfgPath2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b2), "allowInsecureConnections") {
+		t.Fatalf("expected allowInsecureConnections omitted when DESKCI_NUGET_ALLOW_INSECURE=false:\n%s", string(b2))
+	}
 }

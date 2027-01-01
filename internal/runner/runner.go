@@ -1735,6 +1735,11 @@ func writeGeneratedNuGetConfig(job protocol.JobAssignment, vars map[string]strin
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", noop
 	}
+	allowInsecure := true
+	if raw := strings.ToLower(strings.TrimSpace(vars["DESKCI_NUGET_ALLOW_INSECURE"])); raw != "" {
+		allowInsecure = raw != "false" && raw != "0" && raw != "no"
+	}
+
 	var sb strings.Builder
 	sb.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
 	sb.WriteString("<configuration>\n")
@@ -1745,7 +1750,7 @@ func writeGeneratedNuGetConfig(job protocol.JobAssignment, vars map[string]strin
 			continue
 		}
 		u := strings.TrimSpace(f.URL)
-		if strings.HasPrefix(strings.ToLower(u), "http://") {
+		if allowInsecure && strings.HasPrefix(strings.ToLower(u), "http://") {
 			sb.WriteString(fmt.Sprintf("    <add key=%q value=%q allowInsecureConnections=\"true\" />\n", f.Name, u))
 		} else {
 			sb.WriteString(fmt.Sprintf("    <add key=%q value=%q />\n", f.Name, u))

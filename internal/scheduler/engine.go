@@ -1987,6 +1987,16 @@ func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[
 		if fb, err := json.Marshal(feedList); err == nil {
 			vars["DESKCI_NUGET_FEEDS"] = string(fb)
 		}
+		if _, hasOverride := vars["DESKCI_NUGET_ALLOW_INSECURE"]; !hasOverride {
+			allowInsec, _ := e.store.GetSetting("nuget_allow_insecure")
+			if strings.TrimSpace(allowInsec) == "" {
+				allowInsec = os.Getenv("DESKCI_NUGET_ALLOW_INSECURE")
+			}
+			if strings.TrimSpace(allowInsec) == "" {
+				allowInsec = "true"
+			}
+			vars["DESKCI_NUGET_ALLOW_INSECURE"] = strings.TrimSpace(allowInsec)
+		}
 
 		npmProxyURL := orchURL + "/api/runs/" + ar.record.ID + "/npm/"
 		vars["DESKCI_NPM_PROXY_URL"] = npmProxyURL
