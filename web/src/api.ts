@@ -228,6 +228,36 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ registryUrl, package: pkg }),
     }),
+  stageArtifacts: (runId: string, destDir: string, name?: string) =>
+    jsonFetch<{ destDir: string; copiedFiles: number; totalBytes: number }>(
+      `/api/runs/${encodeURIComponent(runId)}/artifacts/stage`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ destDir, name: name || '' }),
+      }
+    ),
+  initAIWorkspace: (targetDir?: string, force?: boolean) =>
+    jsonFetch<{ targetDir: string; created: string[]; skipped: string[] }>(
+      '/api/system/init-ai',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetDir: targetDir || '', force: !!force }),
+      }
+    ),
+  analyzePipelines: () =>
+    jsonFetch<
+      {
+        pipelineId: string;
+        name: string;
+        pipelinesDir: string;
+        managedByGit: boolean;
+        gitRoot: string;
+        strayCount: number;
+        files: { path: string; category: string; size: number; note?: string }[];
+      }[]
+    >('/api/pipelines/analyze'),
 };
 
 export function formatDuration(start?: string, end?: string): string {

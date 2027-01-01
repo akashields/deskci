@@ -307,6 +307,19 @@ func (s *Server) handleDeletePipeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deleteFiles := strings.EqualFold(r.URL.Query().Get("deleteFiles"), "true")
+	deleteArtifacts := strings.EqualFold(r.URL.Query().Get("deleteArtifacts"), "true")
+	if deleteArtifacts {
+		if runs, rErr := s.store.ListRuns(500); rErr == nil {
+			for _, run := range runs {
+				if run.PipelineID != rec.ID && run.PipelineName != rec.Name {
+					continue
+				}
+				_ = os.RemoveAll(filepath.Join(s.store.DataDir(), "artifacts", run.ID))
+				_ = os.RemoveAll(filepath.Join(s.store.DataDir(), "logs", run.ID))
+				_ = s.store.DeleteRun(run.ID)
+			}
+		}
+	}
 	if err := s.store.DeletePipelineRecord(rec.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

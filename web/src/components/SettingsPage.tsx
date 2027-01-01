@@ -49,6 +49,51 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onSaved }) => {
     status: number;
     latencyMs: number;
   } | null>(null);
+  const [aiInitMsg, setAiInitMsg] = useState<string | null>(null);
+  const [aiIniting, setAiIniting] = useState(false);
+  const [analyzeMsg, setAnalyzeMsg] = useState<string | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysis, setAnalysis] = useState<
+    | {
+        pipelineId: string;
+        name: string;
+        managedByGit: boolean;
+        gitRoot: string;
+        strayCount: number;
+        files: { path: string; category: string; size: number; note?: string }[];
+      }[]
+    | null
+  >(null);
+
+  const handleInitAI = async () => {
+    setAiIniting(true);
+    setAiInitMsg(null);
+    try {
+      const res = await api.initAIWorkspace();
+      setAiInitMsg(
+        `Initialized in ${res.targetDir}: created ${res.created.length} file(s), skipped ${res.skipped.length} existing.`
+      );
+    } catch (e) {
+      setAiInitMsg(`Failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setAiIniting(false);
+    }
+  };
+
+  const handleAnalyze = async () => {
+    setAnalyzing(true);
+    setAnalyzeMsg(null);
+    try {
+      const res = await api.analyzePipelines();
+      setAnalysis(res);
+      const totalStray = res.reduce((acc, p) => acc + p.strayCount, 0);
+      setAnalyzeMsg(`Analyzed ${res.length} pipeline(s): ${totalStray} unreferenced/stray file(s) found.`);
+    } catch (e) {
+      setAnalyzeMsg(`Failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setAnalyzing(false);
+    }
+  };
 
   const handleTestNpm = async () => {
     setNpmTesting(true);
@@ -347,6 +392,79 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onSaved }) => {
             )}
           </section>
         ))}
+
+        <section className="settings-group">
+          <h2>AI Workspace, Backup &amp; Pipeline Hygiene</h2>
+
+          <div className="setting-row" style={{ alignItems: 'center' }}>
+            <div className="setting-meta">
+              <div className="setting-label-row">
+                <strong>Initialize AI Workspace &amp; VS Code File</strong>
+              </div>
+              <p className="setting-desc">
+                Scaffolds lean, tool-agnostic instructions (<code>.github/</code>, <code>CLAUDE.md</code>, <code>.agents/</code>) and <code>deskci.code-workspace</code> into your DeskCI root folder without overwriting existing files.
+              </p>
+              {aiInitMsg && <div className="muted small" style={{ marginTop: 6 }}>{aiInitMsg}</div>}
+            </div>
+            <div className="setting-control" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn-ghost small" disabled={aiIniting} onClick={handleInitAI}>
+                {aiIniting ? 'Initializing...' : 'Initialize Workspace'}
+              </button>
+            </div>
+          </div>
+
+          <div className="setting-row" style={{ alignItems: 'center' }}>
+            <div className="setting-meta">
+              <div className="setting-label-row">
+                <strong>Backup Pipelines Configuration</strong>
+              </div>
+              <p className="setting-desc">
+                Downloads a ZIP archive of all managed pipeline YAML folders and registry metadata.
+              </p>
+            </div>
+            <div className="setting-control" style={{ justifyContent: 'flex-end' }}>
+              <a className="btn-ghost small" href="/api/pipelines/backup">
+                Download Backup (.zip)
+              </a>
+            </div>
+          </div>
+
+          <div className="setting-row" style={{ alignItems: 'flex-start' }}>
+            <div className="setting-meta">
+              <div className="setting-label-row">
+                <strong>Analyze Pipeline Directory (Read-Only)</strong>
+              </div>
+              <p className="setting-desc">
+                Checks Git root alignment and classifies files as <code>active-yaml</code>, <code>referenced-asset</code>, or <code>stray</code> without deleting anything.
+              </p>
+              {analyzeMsg && <div className="muted small" style={{ marginTop: 6 }}>{analyzeMsg}</div>}
+              {analysis && (
+                <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {analysis.map((p) => (
+                    <div key={p.pipelineId} className="muted small">
+                      <strong>{p.name}</strong> —{' '}
+                      {p.managedByGit ? 'Git tracked' : `Outside Git root (${p.gitRoot})`} •{' '}
+                      {p.strayCount} stray / {p.files.length} files
+                      {p.files
+                        .filter((f) => f.category === 'stray')
+                        .slice(0, 10)
+                        .map((f) => (
+                          <div key={f.path} style={{ paddingLeft: 12 }}>
+                            <code>{f.path}</code> ({(f.size / 1024).toFixed(1)} KB)
+                          </div>
+                        ))}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="setting-control" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn-ghost small" disabled={analyzing} onClick={handleAnalyze}>
+                {analyzing ? 'Analyzing...' : 'Analyze Folders'}
+              </button>
+            </div>
+          </div>
+        </section>
 
         <section className="settings-group">
           <div className="setting-row" style={{ alignItems: 'center' }}>

@@ -98,6 +98,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/runs/{id}/jobs/{jobId}/logs", s.handleGetJobLogs)
 
 	s.mux.HandleFunc("GET /api/runs/{id}/artifacts", s.handleListArtifacts)
+	s.mux.HandleFunc("GET /api/runs/{id}/artifacts/download", s.handleDownloadArtifactsZip)
+	s.mux.HandleFunc("POST /api/runs/{id}/artifacts/stage", s.handleStageArtifacts)
 	s.mux.HandleFunc("PUT /api/runs/{id}/artifacts/{name}/{filepath...}", s.handlePutArtifact)
 	s.mux.HandleFunc("GET /api/runs/{id}/artifacts/{name}/{filepath...}", s.handleGetArtifact)
 
@@ -117,6 +119,10 @@ func (s *Server) registerRoutes() {
 	// Run-scoped Azure Artifacts npm proxy (credentials stay strictly server-side)
 	s.mux.HandleFunc("GET /api/runs/{id}/npm/{rest...}", s.handleNpmProxy)
 	s.mux.HandleFunc("POST /api/npm/test", s.handleNpmProxyTest)
+	s.mux.HandleFunc("GET /api/pipelines/backup", s.handleBackupPipelines)
+	s.mux.HandleFunc("POST /api/pipelines/restore", s.handleRestorePipelines)
+	s.mux.HandleFunc("GET /api/pipelines/analyze", s.handleAnalyzePipelines)
+	s.mux.HandleFunc("POST /api/system/init-ai", s.handleInitAIWorkspace)
 
 	s.mux.HandleFunc("GET /api/agents", s.handleListAgents)
 	s.mux.HandleFunc("DELETE /api/agents/{id}", s.handleDeleteAgent)

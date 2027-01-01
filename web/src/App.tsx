@@ -50,6 +50,7 @@ export default function App() {
   const [nav, setNav] = useState<'runs' | 'editor' | 'history' | 'agents' | 'docs' | 'settings'>('runs');
   const [pendingEditJobId, setPendingEditJobId] = useState<string | null>(null);
   const [inspectArtifact, setInspectArtifact] = useState<{ name: string; path: string } | null>(null);
+  const [stagingMsg, setStagingMsg] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<'dag' | 'gantt' | 'artifacts'>('dag');
   const [connected, setConnected] = useState(false);
 
@@ -702,6 +703,58 @@ export default function App() {
                           </div>
                         ) : (
                           <>
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                alignItems: 'center',
+                                gap: 8,
+                                marginBottom: 10,
+                              }}
+                            >
+                              <a
+                                className="btn-ghost small"
+                                href={`/api/runs/${encodeURIComponent(run.id)}/artifacts/download`}
+                              >
+                                Download All (.zip)
+                              </a>
+                              <button
+                                type="button"
+                                className="btn-ghost small"
+                                onClick={async () => {
+                                  setStagingMsg(null);
+                                  try {
+                                    const picked = await api.pickFolder('', 'Select local folder to stage artifacts');
+                                    if (picked.cancelled || !picked.path) return;
+                                    const res = await api.stageArtifacts(run.id, picked.path);
+                                    setStagingMsg(
+                                      `Staged ${res.copiedFiles} file(s) (${(res.totalBytes / 1024).toFixed(1)} KB) to ${res.destDir}`
+                                    );
+                                  } catch (e) {
+                                    setStagingMsg(
+                                      `Stage failed: ${e instanceof Error ? e.message : String(e)}`
+                                    );
+                                  }
+                                }}
+                              >
+                                Stage to Folder…
+                              </button>
+                              {Array.from(new Set(artifacts.map((a) => a.name))).map((groupName) => (
+                                <a
+                                  key={groupName}
+                                  className="btn-ghost small"
+                                  href={`/api/runs/${encodeURIComponent(run.id)}/artifacts/download?name=${encodeURIComponent(groupName)}`}
+                                  title={`Download ${groupName} as ZIP`}
+                                >
+                                  {groupName}.zip
+                                </a>
+                              ))}
+                              {stagingMsg && (
+                                <span className="muted small" style={{ marginLeft: 'auto' }}>
+                                  {stagingMsg}
+                                </span>
+                              )}
+                            </div>
                             <table className="art-table">
                               <thead>
                                 <tr>

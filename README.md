@@ -42,7 +42,7 @@ By default, DeskCI stores its database, logs, and managed pipeline configuration
 ```
 
 - **Create / Edit / Clone in the Top Bar**: Use the pipeline selector next to `DESKCI` to switch projects/branches, fix or move a pipeline's **Source Code Workspace Folder** (`C:\TFS\Dev` vs. `C:\TFS\Hotfix-27.1`), set **Variable Overrides** (`Major=28, Minor=0`), or **Clone** a pipeline into an independent YAML folder so hotfix and dev builds can diverge cleanly over time.
-- Full syntax & architecture reference: [docs/yaml-reference.md](docs/yaml-reference.md).
+- Full documentation index: [docs/README.md](docs/README.md) (YAML syntax: [docs/yaml-reference.md](docs/yaml-reference.md), NuGet/npm feeds: [docs/packages-and-feeds.md](docs/packages-and-feeds.md), Broker & remote agents: [docs/remote-agents-and-broker.md](docs/remote-agents-and-broker.md), Services & HTTPS: [docs/configuration-and-services.md](docs/configuration-and-services.md)).
 
 ---
 
