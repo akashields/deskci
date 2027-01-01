@@ -1744,7 +1744,12 @@ func writeGeneratedNuGetConfig(job protocol.JobAssignment, vars map[string]strin
 		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.URL) == "" {
 			continue
 		}
-		sb.WriteString(fmt.Sprintf("    <add key=%q value=%q />\n", f.Name, f.URL))
+		u := strings.TrimSpace(f.URL)
+		if strings.HasPrefix(strings.ToLower(u), "http://") {
+			sb.WriteString(fmt.Sprintf("    <add key=%q value=%q allowInsecureConnections=\"true\" />\n", f.Name, u))
+		} else {
+			sb.WriteString(fmt.Sprintf("    <add key=%q value=%q />\n", f.Name, u))
+		}
 	}
 	sb.WriteString("  </packageSources>\n")
 	sb.WriteString("</configuration>\n")

@@ -82,11 +82,15 @@ func TestWriteGeneratedNuGetConfig(t *testing.T) {
 		"<clear />",
 		`key="deskci-run"`,
 		`key="deskci-binary-packages"`,
+		`allowInsecureConnections="true"`,
 		`key="nuget.org"`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("generated NuGet.config missing %s:\n%s", want, s)
 		}
+	}
+	if strings.Contains(s, `value="https://api.nuget.org/v3/index.json" allowInsecureConnections`) {
+		t.Fatalf("HTTPS nuget.org source must not set allowInsecureConnections:\n%s", s)
 	}
 	cleanup()
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
