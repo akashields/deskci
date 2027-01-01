@@ -373,3 +373,73 @@ stages:
 		t.Fatalf("expected heartbeat reconciliation to mark stalled running job failed, got %s", apiStatus)
 	}
 }
+
+func TestJobCompleteReconcilesStuckRunningStepAndUnblocksDownstream(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	yml := `
+name: OutOfOrder Complete Test
+stages:
+  - stage: Build
+    jobs:
+      - job: Build_ApiSharedLibrary
+        steps:
+          - { name: Download, pwsh: echo dl }
+          - { name: Restore, pwsh: echo restore }
+          - { name: Build, pwsh: echo build }
+          - { name: Publish, pwsh: echo pub }
+      - job: Build_QFrame
+        dependsOn: [Build_ApiSharedLibrary]
+        steps:
+          - { name: BuildQ, pwsh: echo q }
+`
+	pFile := filepath.Join(dir, "deskci.yml")
+	if err := os.WriteFile(pFile, []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewEngine(st, "http://127.0.0.1:5050", pFile, dir)
+	s1 := &mockSender{}
+	eng.RegisterAgent(s1, protocol.RegisterPayload{
+		AgentID: "k8s-linux-1", Name: "k8s-linux-4cbf4fac", OS: "linux", Arch: "amd64", Slots: 1, Ephemeral: true,
+	})
+
+	run, err := eng.StartRun(StartRunRequest{PipelineFile: pFile, WorkspaceDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s1.popAll()
+
+	// Step 0 & 1 succeed, Step 2 enters running, then job_complete arrives with Step 2 still `running`
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", StepIndex: 0, Status: "succeeded"})
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", StepIndex: 1, Status: "succeeded"})
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", StepIndex: 2, Status: "running"})
+	eng.HandleJobComplete(protocol.JobCompletePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", Status: "succeeded", ExitCode: 0})
+
+	jobs, err := st.GetJobRuns(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var apiJob *store.JobRunRecord
+	for i := range jobs {
+		if jobs[i].JobID == "Build_ApiSharedLibrary" {
+			apiJob = &jobs[i]
+		}
+	}
+	if apiJob == nil || apiJob.Status != "succeeded" || apiJob.FinishedAt == nil {
+		t.Fatalf("expected Build_ApiSharedLibrary succeeded with finishedAt, got %+v", apiJob)
+	}
+	if apiJob.Steps[2].Status != "succeeded" || apiJob.Steps[2].FinishedAt == nil {
+		t.Fatalf("expected stuck Step 2 reconciled to succeeded with finishedAt, got %+v", apiJob.Steps[2])
+	}
+
+	leased := s1.popAll()
+	if len(leased) != 1 || leased[0].JobID != "Build_QFrame" {
+		t.Fatalf("expected downstream Build_QFrame dispatched immediately, got %+v", leased)
+	}
+}

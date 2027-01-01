@@ -1318,16 +1318,33 @@ func (e *Engine) SetAgentDrained(agentID string, drained bool) (*store.AgentReco
 	return &recCopy, nil
 }
 
+func retryDBWrite(label string, fn func() error) error {
+	var err error
+	for i := 0; i < 4; i++ {
+		err = fn()
+		if err == nil {
+			return nil
+		}
+		if i < 3 {
+			time.Sleep(time.Duration(25*(i+1)) * time.Millisecond)
+		}
+	}
+	log.Printf("[scheduler] ERROR persisting %s to SQLite after retries: %v", label, err)
+	return err
+}
+
 func (e *Engine) HandleStepUpdate(p protocol.StepUpdatePayload) {
 	e.mu.Lock()
 	ar, ok := e.runs[p.RunID]
 	if !ok {
 		e.mu.Unlock()
+		log.Printf("[scheduler] WARN step_update ignored: runId=%s not in active runs (jobId=%s stepIndex=%d status=%s)", p.RunID, p.JobID, p.StepIndex, p.Status)
 		return
 	}
 	jr, ok := ar.jobs[p.JobID]
 	if !ok || p.StepIndex < 0 || p.StepIndex >= len(jr.Steps) {
 		e.mu.Unlock()
+		log.Printf("[scheduler] WARN step_update ignored: runId=%s jobId=%s stepIndex=%d out of range or missing", p.RunID, p.JobID, p.StepIndex)
 		return
 	}
 	ts := p.Timestamp
@@ -1343,9 +1360,12 @@ func (e *Engine) HandleStepUpdate(p protocol.StepUpdatePayload) {
 		delete(e.leasedAt, key)
 		delete(e.leaseAcked, key)
 		log.Printf("[scheduler] job %s/%s entered running on %s (first step=%d)", p.RunID, p.JobID, jr.AgentName, p.StepIndex)
-		_ = e.store.UpdateJobRun(jr)
+		_ = retryDBWrite(fmt.Sprintf("job %s/%s running", p.RunID, p.JobID), func() error {
+			return e.store.UpdateJobRun(jr)
+		})
 	}
 	st := &jr.Steps[p.StepIndex]
+	dbStepBefore := st.Status
 	st.Status = p.Status
 	st.ExitCode = p.ExitCode
 	if p.Status == "running" && st.StartedAt == nil {
@@ -1354,7 +1374,13 @@ func (e *Engine) HandleStepUpdate(p protocol.StepUpdatePayload) {
 	if p.Status == "succeeded" || p.Status == "failed" || p.Status == "skipped" || p.Status == "cancelled" {
 		st.FinishedAt = &ts
 	}
-	_ = e.store.UpdateStepRun(st)
+	err := retryDBWrite(fmt.Sprintf("step %s/%s[%d]", p.RunID, p.JobID, p.StepIndex), func() error {
+		return e.store.UpdateStepRun(st)
+	})
+	if p.Status != "running" || dbStepBefore != p.Status {
+		log.Printf("[scheduler] step_update persisted runId=%s jobId=%s stepIndex=%d agentId=%s exitCode=%d dbBefore=%s dbAfter=%s err=%v",
+			p.RunID, p.JobID, p.StepIndex, jr.AgentID, p.ExitCode, dbStepBefore, st.Status, err)
+	}
 	stCopy := *st
 	jrCopy := *jr
 	e.mu.Unlock()
@@ -1425,13 +1451,18 @@ func (e *Engine) handleJobCompleteLocked(p protocol.JobCompletePayload) []protoc
 	var events []protocol.UIEvent
 	ar, ok := e.runs[p.RunID]
 	if !ok {
+		log.Printf("[scheduler] WARN job_complete ignored: runId=%s not in active runs (jobId=%s status=%s exitCode=%d)",
+			p.RunID, p.JobID, p.Status, p.ExitCode)
 		return events
 	}
 	jr, ok := ar.jobs[p.JobID]
 	if !ok {
+		log.Printf("[scheduler] WARN job_complete ignored: runId=%s jobId=%s not found in active run (status=%s exitCode=%d)",
+			p.RunID, p.JobID, p.Status, p.ExitCode)
 		return events
 	}
 
+	dbStatusBefore := jr.Status
 	now := time.Now().UTC()
 	leaseKey := p.RunID + ":" + p.JobID
 	delete(e.leasedAt, leaseKey)
@@ -1479,7 +1510,32 @@ func (e *Engine) handleJobCompleteLocked(p protocol.JobCompletePayload) []protoc
 		}
 		jr.Outputs[k] = v
 	}
-	_ = e.store.UpdateJobRun(jr)
+	// Reconcile any steps left in `running` if job_complete arrived out-of-order or a step_update dropped.
+	for i := range jr.Steps {
+		st := &jr.Steps[i]
+		if st.Status == "running" {
+			log.Printf("[scheduler] WARN reconciling step stuck in running on job_complete: runId=%s jobId=%s stepIndex=%d jobStatus=%s",
+				p.RunID, p.JobID, i, p.Status)
+			st.Status = p.Status
+			st.ExitCode = p.ExitCode
+			if st.FinishedAt == nil {
+				st.FinishedAt = &now
+			}
+			_ = retryDBWrite(fmt.Sprintf("reconcile step %s/%s[%d]", p.RunID, p.JobID, i), func() error {
+				return e.store.UpdateStepRun(st)
+			})
+			events = append(events, protocol.UIEvent{Type: "step_updated", RunID: p.RunID, JobID: p.JobID, Data: *st})
+		}
+	}
+	dbErr := retryDBWrite(fmt.Sprintf("job_complete %s/%s", p.RunID, p.JobID), func() error {
+		return e.store.UpdateJobRun(jr)
+	})
+	log.Printf("[scheduler] job_complete persisted runId=%s jobId=%s agentId=%s exitCode=%d dbBefore=%s dbAfter=%s err=%v",
+		p.RunID, p.JobID, jr.AgentID, p.ExitCode, dbStatusBefore, jr.Status, dbErr)
+	if dbStatusBefore == jr.Status && (jr.Status == "running" || jr.Status == "leased") {
+		log.Printf("[scheduler] WARN job_complete left status unchanged: runId=%s jobId=%s status=%s",
+			p.RunID, p.JobID, jr.Status)
+	}
 	events = append(events, protocol.UIEvent{Type: "job_updated", RunID: p.RunID, JobID: p.JobID, Data: *jr})
 
 	// Persist content-hash cache entry when a job with declared inputs succeeds

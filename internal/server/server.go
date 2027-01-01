@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -804,12 +805,17 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 	for {
 		var env protocol.Envelope
 		if err := conn.ReadJSON(&env); err != nil {
+			if agentID != "" {
+				log.Printf("[server] agent ws closed agentId=%s err=%v", agentID, err)
+			}
 			return
 		}
 		switch env.Type {
 		case protocol.MsgRegister:
 			var p protocol.RegisterPayload
-			if err := json.Unmarshal(env.Payload, &p); err == nil {
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				log.Printf("[server] WARN bad register payload: %v", err)
+			} else {
 				rec := s.engine.RegisterAgent(sender, p)
 				agentID = rec.ID
 				if ack, err := protocol.MakeEnvelope(protocol.MsgRegistered, protocol.RegisteredPayload{
@@ -831,7 +837,9 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 			}
 		case protocol.MsgStepUpdate:
 			var p protocol.StepUpdatePayload
-			if err := json.Unmarshal(env.Payload, &p); err == nil {
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				log.Printf("[server] WARN bad step_update payload agentId=%s err=%v", agentID, err)
+			} else {
 				s.engine.HandleStepUpdate(p)
 			}
 		case protocol.MsgLogBatch:
@@ -851,7 +859,9 @@ func (s *Server) handleAgentWS(w http.ResponseWriter, r *http.Request) {
 			}
 		case protocol.MsgJobComplete:
 			var p protocol.JobCompletePayload
-			if err := json.Unmarshal(env.Payload, &p); err == nil {
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				log.Printf("[server] WARN bad job_complete payload agentId=%s err=%v", agentID, err)
+			} else {
 				s.engine.HandleJobComplete(p)
 			}
 		}
