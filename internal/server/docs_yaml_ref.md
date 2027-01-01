@@ -797,12 +797,29 @@ For Linux/Windows container builds consuming private Azure Artifacts npm package
 
 - **Configure on the orchestrator** (Settings → **Azure Artifacts npm Proxy**, or env vars):
   - `DESKCI_AZURE_NPM_REGISTRY` (default: `https://pkgs.dev.azure.com/TriZettoT3/QNXT/_packaging/QNXT/npm/registry/`)
-  - `DESKCI_AZURE_NPM_PAT` (masked in Settings API/UI and never logged or sent to containers)
+  - `DESKCI_AZURE_NPM_PAT` (optional — masked in Settings API/UI and never logged or sent to containers)
+- **Credential lookup order (strictly server-side):**
+  1. Explicit PAT (`npm_pat` in Settings or `DESKCI_AZURE_NPM_PAT`) → sends `Authorization: Basic`.
+  2. Local user `.npmrc` (`NPM_CONFIG_USERCONFIG` or `~/.npmrc` / `%USERPROFILE%\.npmrc`) → matches the **longest host + path prefix** of `DESKCI_AZURE_NPM_REGISTRY` (supports `username` + base64 `_password`, `_auth`, and `_authToken`). Credentials are **only** sent to that matching upstream feed, never to `registry.npmjs.org`.
+  3. If neither is configured, the proxy returns `503 Service Unavailable`. If a cached `.npmrc` token expires and Azure returns `401`, the proxy returns `401` with a hint to rerun `vsts-npm-auth`.
+- **Authenticating the orchestrator with `vsts-npm-auth` (no PAT needed):**
+  1. In Azure DevOps, go to **Artifacts → your npm feed → Connect to feed → npm** to copy your feed's `.npmrc` snippet.
+  2. Save just the feed URL into a dedicated seed `.npmrc` (no need to piggyback on a project folder with `package.json`), for example `~/.deskci/azure-npm/.npmrc`:
+     ```ini
+     registry=https://pkgs.dev.azure.com/TriZettoT3/QNXT/_packaging/QNXT/npm/registry/
+     always-auth=true
+     ```
+  3. Run `vsts-npm-auth` against that file on the orchestrator host (Windows):
+     ```powershell
+     vsts-npm-auth -config "$HOME\.deskci\azure-npm\.npmrc"
+     ```
+     Complete the interactive sign-in popup; `vsts-npm-auth` writes the credentials into your user profile's `%USERPROFILE%\.npmrc`, which DeskCI picks up automatically.
+  4. When the cached token expires (proxy logs `401`), rerun the same command (or configure a PAT for unattended servers).
 - **Run-scoped proxy endpoint:** `GET /api/runs/{id}/npm/{rest...}` (active runs only — returns `410 Gone` once finished).
-  - Injects `Authorization: Basic` server-side only.
+  - Injects `Authorization` server-side only (never logged or forwarded to containers).
   - Rewrites `dist.tarball` URLs in metadata responses so scoped packages and tarballs always route back through the proxy.
   - Caches immutable `.tgz` tarballs under `<dataDir>/cache/npm/` and metadata in memory for `60s`.
-- **Injected run variables:** `DESKCI_NPM_PROXY_URL` / `$(DeskCI.NpmProxyUrl)` and `DESKCI_AZURE_NPM_REGISTRY` (never the PAT).
+- **Injected run variables:** `DESKCI_NPM_PROXY_URL` / `$(DeskCI.NpmProxyUrl)` and `DESKCI_AZURE_NPM_REGISTRY` (never the PAT or `.npmrc` token).
 - **Ephemeral `package-lock.json` / `.npmrc` rewriting:** Inside remote `sources: sync` temp workspaces only, Azure Artifacts URLs in `package-lock.json` and `.npmrc` are rewritten to `DESKCI_NPM_PROXY_URL` (never modifying your local repository).
 
 ---

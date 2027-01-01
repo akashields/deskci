@@ -109,7 +109,7 @@ Do **not** deploy a separate Python/sidecar NuGet server — DeskCI's orchestrat
 dotnet restore MySolution.sln --source "$(DeskCI.NuGetFeedUrl)" --source "https://api.nuget.org/v3/index.json"
 ```
 
-- **Azure Artifacts npm proxy:** Set `DESKCI_AZURE_NPM_REGISTRY` and `DESKCI_AZURE_NPM_PAT` (or configure under **Settings → Azure Artifacts npm Proxy**). Every job receives `DESKCI_NPM_PROXY_URL` / `$(DeskCI.NpmProxyUrl)` pointing to `/api/runs/<runId>/npm/` — the PAT stays strictly on the orchestrator, tarballs are cached under `<dataDir>/cache/npm/`, and ephemeral `sources: sync` workspaces automatically rewrite `package-lock.json` and `.npmrc`.
+- **Azure Artifacts npm proxy:** Set `DESKCI_AZURE_NPM_REGISTRY` and optionally `DESKCI_AZURE_NPM_PAT` (or configure under **Settings → Azure Artifacts npm Proxy**). If no PAT is set, the orchestrator automatically falls back to credentials written to your user profile `.npmrc` (e.g., via `vsts-npm-auth`). To authenticate without a PAT, save your feed URL from **Azure DevOps → Artifacts → Connect to feed → npm** into a standalone seed file like `~/.deskci/azure-npm/.npmrc` and run `vsts-npm-auth -config "$HOME\.deskci\azure-npm\.npmrc"`. Every job receives `DESKCI_NPM_PROXY_URL` / `$(DeskCI.NpmProxyUrl)` pointing to `/api/runs/<runId>/npm/` — credentials stay strictly on the orchestrator, tarballs are cached under `<dataDir>/cache/npm/`, and ephemeral `sources: sync` workspaces automatically rewrite `package-lock.json` and `.npmrc`.
 
 ### Convention-Based Startup Config (`deskci.config.yml`) & Multiple Windows Services
 

@@ -40,6 +40,36 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onSaved }) => {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [npmTestPkg, setNpmTestPkg] = useState('');
+  const [npmTesting, setNpmTesting] = useState(false);
+  const [npmTestResult, setNpmTestResult] = useState<{
+    ok: boolean;
+    message: string;
+    authSource: string;
+    status: number;
+    latencyMs: number;
+  } | null>(null);
+
+  const handleTestNpm = async () => {
+    setNpmTesting(true);
+    setNpmTestResult(null);
+    try {
+      const regItem = config?.items.find((i) => i.key === 'npmRegistryUrl');
+      const registryUrl = drafts['npmRegistryUrl'] ?? regItem?.value ?? '';
+      const res = await api.testNpmProxy(registryUrl, npmTestPkg.trim() || undefined);
+      setNpmTestResult(res);
+    } catch (e) {
+      setNpmTestResult({
+        ok: false,
+        status: 0,
+        authSource: 'none',
+        latencyMs: 0,
+        message: e instanceof Error ? e.message : String(e),
+      });
+    } finally {
+      setNpmTesting(false);
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -276,6 +306,45 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onSaved }) => {
                 </div>
               );
             })}
+            {group.name === 'Azure Artifacts npm Proxy' && (
+              <div className="setting-row" style={{ alignItems: 'flex-start' }}>
+                <div className="setting-meta">
+                  <div className="setting-label-row">
+                    <strong>Test Connection</strong>
+                  </div>
+                  <p className="setting-desc">
+                    Verifies reachability and credentials (PAT first, then local <code>~/.npmrc</code>) without exposing secrets.
+                  </p>
+                  {npmTestResult && (
+                    <div
+                      className={`settings-validation ${npmTestResult.ok ? 'ok' : 'err'}`}
+                      style={{ marginTop: 8, marginBottom: 0, padding: '6px 10px', fontSize: 12 }}
+                    >
+                      {npmTestResult.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                      <span>{npmTestResult.message}</span>
+                    </div>
+                  )}
+                </div>
+                <div className="setting-control">
+                  <input
+                    type="text"
+                    className="setting-input"
+                    value={npmTestPkg}
+                    placeholder="Optional package (e.g. @scope/pkg)"
+                    spellCheck={false}
+                    onChange={(e) => setNpmTestPkg(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn-ghost small"
+                    disabled={npmTesting}
+                    onClick={handleTestNpm}
+                  >
+                    {npmTesting ? 'Testing...' : 'Test Connection'}
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
         ))}
 

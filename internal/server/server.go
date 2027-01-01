@@ -116,6 +116,7 @@ func (s *Server) registerRoutes() {
 
 	// Run-scoped Azure Artifacts npm proxy (credentials stay strictly server-side)
 	s.mux.HandleFunc("GET /api/runs/{id}/npm/{rest...}", s.handleNpmProxy)
+	s.mux.HandleFunc("POST /api/npm/test", s.handleNpmProxyTest)
 
 	s.mux.HandleFunc("GET /api/agents", s.handleListAgents)
 	s.mux.HandleFunc("DELETE /api/agents/{id}", s.handleDeleteAgent)

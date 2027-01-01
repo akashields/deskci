@@ -214,6 +214,20 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pipelineId, path, content }),
     }),
+  testNpmProxy: (registryUrl?: string, pkg?: string) =>
+    jsonFetch<{
+      ok: boolean;
+      status: number;
+      authSource: string;
+      registryUrl: string;
+      testedUrl: string;
+      latencyMs: number;
+      message: string;
+    }>('/api/npm/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ registryUrl, package: pkg }),
+    }),
 };
 
 export function formatDuration(start?: string, end?: string): string {
