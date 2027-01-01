@@ -84,6 +84,7 @@ func LoadWithOverrides(filePath string, paramOverrides map[string]any, fileOverr
 		Variables:         cloneStringMap(merged.Variables),
 		Locks:             make(map[string]int, len(merged.Locks)),
 		ToolPaths:         cleanNonEmpty(substituteSlice(merged.Tools, resolvedParams)),
+		NuGetFeeds:        append([]NuGetFeedSpec(nil), merged.NuGetFeeds...),
 		Jobs:              make(map[string]*Job),
 	}
 	if p.Name == "" {
@@ -240,6 +241,11 @@ func loadWithIncludes(absPath string, visited map[string]bool, readFile func(str
 			}
 		}
 		raw.Tools = appendUnique(raw.Tools, incRaw.Tools...)
+		for _, nf := range incRaw.NuGetFeeds {
+			if nf.Name != "" && nf.Path != "" {
+				raw.NuGetFeeds = append(raw.NuGetFeeds, nf)
+			}
+		}
 		// Rewrite relative template paths inside included stages so they resolve from incPath's dir
 		incDir := filepath.Dir(incPath)
 		for si := range incRaw.Stages {

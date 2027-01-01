@@ -106,6 +106,13 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/runs/{id}/nuget/v3/flatcontainer/{pkgid}/index.json", s.handleNugetFlatVersions)
 	s.mux.HandleFunc("GET /api/runs/{id}/nuget/v3/flatcontainer/{pkgid}/{version}/{file}", s.handleNugetFlatPackage)
 	s.mux.HandleFunc("GET /api/runs/{id}/nuget/stats", s.handleNugetStats)
+	s.mux.HandleFunc("GET /api/runs/{id}/nuget/inspect", s.handleNugetInspect)
+
+	// Persistent read-only static NuGet V3 feeds (e.g. checked-in BinaryPackages/nupkg folders)
+	s.mux.HandleFunc("GET /api/nuget/feeds", s.handleListStaticNugetFeeds)
+	s.mux.HandleFunc("GET /api/nuget/feeds/{name}/v3/index.json", s.handleStaticNugetIndex)
+	s.mux.HandleFunc("GET /api/nuget/feeds/{name}/v3/flatcontainer/{pkgid}/index.json", s.handleStaticNugetFlatVersions)
+	s.mux.HandleFunc("GET /api/nuget/feeds/{name}/v3/flatcontainer/{pkgid}/{version}/{file}", s.handleStaticNugetFlatPackage)
 
 	// Run-scoped Azure Artifacts npm proxy (credentials stay strictly server-side)
 	s.mux.HandleFunc("GET /api/runs/{id}/npm/{rest...}", s.handleNpmProxy)

@@ -89,6 +89,7 @@ type Engine struct {
 	leasedAt            map[string]time.Time // "runID:jobID" -> when leased to an agent (cleared on first step or completion)
 	leaseAcked          map[string]bool      // "runID:jobID" -> agent sent MsgLeaseAck{accepted:true}
 	leaseTimeout        time.Duration        // max wait in `leased` before auto-releasing & requeuing
+	staticNugetFeeds    map[string]pipeline.NuGetFeedSpec // lower(name) -> {name, absPath}
 	lockCaps            map[string]int
 	lockHolders         map[string]map[string]bool // lockName -> set of "runID:jobID"
 	subsMu              sync.RWMutex
@@ -115,6 +116,7 @@ func NewEngine(st *store.Store, serverURL, defaultFile, defaultWS string) *Engin
 		leasedAt:            make(map[string]time.Time),
 		leaseAcked:          make(map[string]bool),
 		leaseTimeout:        20 * time.Second,
+		staticNugetFeeds:    make(map[string]pipeline.NuGetFeedSpec),
 		lockCaps:            make(map[string]int),
 		lockHolders:         make(map[string]map[string]bool),
 		subscribers:         make(map[chan protocol.UIEvent]string),
@@ -358,6 +360,34 @@ func (e *Engine) SetServerURL(u string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.serverURL = strings.TrimRight(u, "/")
+}
+
+// RegisterStaticNuGetFeed registers a persistent read-only folder of .nupkg files
+// exposed at /api/nuget/feeds/<name>/v3/index.json.
+func (e *Engine) RegisterStaticNuGetFeed(name, dir string) {
+	name = strings.TrimSpace(name)
+	dir = strings.TrimSpace(dir)
+	if name == "" || dir == "" {
+		return
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	e.mu.Lock()
+	e.staticNugetFeeds[strings.ToLower(name)] = pipeline.NuGetFeedSpec{Name: name, Path: dir}
+	e.mu.Unlock()
+}
+
+// StaticNuGetFeeds returns all registered static NuGet V3 feeds in deterministic order.
+func (e *Engine) StaticNuGetFeeds() []pipeline.NuGetFeedSpec {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]pipeline.NuGetFeedSpec, 0, len(e.staticNugetFeeds))
+	for _, nf := range e.staticNugetFeeds {
+		out = append(out, nf)
+	}
+	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
+	return out
 }
 
 func (e *Engine) ServerURL() string {
@@ -1910,6 +1940,53 @@ func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[
 		nugetURL := orchURL + "/api/runs/" + ar.record.ID + "/nuget/v3/index.json"
 		vars["DESKCI_NUGET_FEED_URL"] = nugetURL
 		vars["DeskCI.NuGetFeedUrl"] = nugetURL
+
+		// Build ordered NuGet feed list for per-job NuGet.config generation:
+		// 1. deskci-run (dogfooded packages produced in this run)
+		// 2. static feeds declared in deskci.yml or deskci.config.yml
+		// 3. public nuget.org
+		type nugetFeedRef struct {
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		}
+		feedList := []nugetFeedRef{
+			{Name: "deskci-run", URL: nugetURL},
+		}
+		seenFeed := map[string]bool{"deskci-run": true}
+		for _, nf := range ar.pipeline.NuGetFeeds {
+			if nf.Name == "" || nf.Path == "" {
+				continue
+			}
+			dir := nf.Path
+			if !filepath.IsAbs(dir) && ar.record.WorkspaceDir != "" {
+				dir = filepath.Join(ar.record.WorkspaceDir, dir)
+			}
+			if abs, err := filepath.Abs(dir); err == nil {
+				dir = abs
+			}
+			key := strings.ToLower(nf.Name)
+			e.staticNugetFeeds[key] = pipeline.NuGetFeedSpec{Name: nf.Name, Path: dir}
+			if !seenFeed[key] {
+				seenFeed[key] = true
+				feedList = append(feedList, nugetFeedRef{
+					Name: "deskci-" + nf.Name,
+					URL:  orchURL + "/api/nuget/feeds/" + nf.Name + "/v3/index.json",
+				})
+			}
+		}
+		for key, nf := range e.staticNugetFeeds {
+			if !seenFeed[key] {
+				seenFeed[key] = true
+				feedList = append(feedList, nugetFeedRef{
+					Name: "deskci-" + nf.Name,
+					URL:  orchURL + "/api/nuget/feeds/" + nf.Name + "/v3/index.json",
+				})
+			}
+		}
+		feedList = append(feedList, nugetFeedRef{Name: "nuget.org", URL: "https://api.nuget.org/v3/index.json"})
+		if fb, err := json.Marshal(feedList); err == nil {
+			vars["DESKCI_NUGET_FEEDS"] = string(fb)
+		}
 
 		npmPAT, _ := e.store.GetSetting("npm_pat")
 		if strings.TrimSpace(npmPAT) == "" {

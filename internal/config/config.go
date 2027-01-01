@@ -19,16 +19,23 @@ const (
 // FileConfig represents deskci.config.yml loaded from the working (startup) directory.
 // Precedence: explicit CLI flags > deskci.config.yml > environment variables > built-in defaults.
 type FileConfig struct {
-	StdoutLog string       `yaml:"stdoutLog"`
-	StderrLog string       `yaml:"stderrLog"`
-	TLS       TLSConfig    `yaml:"tls"`
-	Agent     AgentConfig  `yaml:"agent"`
+	StdoutLog  string          `yaml:"stdoutLog"`
+	StderrLog  string          `yaml:"stderrLog"`
+	TLS        TLSConfig       `yaml:"tls"`
+	NuGetFeeds []NuGetFeedCfg  `yaml:"nugetFeeds"`
+	Agent      AgentConfig     `yaml:"agent"`
 	Server    ServerConfig `yaml:"server"`
 	Up        UpConfig     `yaml:"up"`
 	Broker    BrokerConfig `yaml:"broker"`
 
 	SourceDir  string `yaml:"-"`
 	SourcePath string `yaml:"-"`
+}
+
+// NuGetFeedCfg declares a global persistent read-only static NuGet V3 feed in deskci.config.yml.
+type NuGetFeedCfg struct {
+	Name string `yaml:"name"`
+	Path string `yaml:"path"`
 }
 
 // TLSConfig configures optional HTTPS termination (PEM, PFX/P12, or Windows cert thumbprint).

@@ -756,7 +756,30 @@ Every run exposes a minimal **NuGet V3 flat-container feed** backed by the canon
   - `PUT /api/runs/{id}/artifacts/nupkg/{file}` extracts `<id>` and `<version>` from the `.nuspec`, computes SHA-256, rejects conflicting digests (`409 Conflict`), and accepts byte-identical re-uploads (`200 OK`).
   - Feed becomes read-only once the run finishes (`409` on further `PUT`s), and is isolated per run.
   - Existing `publish: name=nupkg` and `download: name=nupkg` continue working side-by-side.
-- **Injected run variables:** `DESKCI_NUGET_FEED_URL` / `$(DeskCI.NuGetFeedUrl)` = `http(s)://<orchestrator>/api/runs/<runId>/nuget/v3/index.json`.
+- **Injected run variables:**
+  - `DESKCI_NUGET_FEED_URL` / `$(DeskCI.NuGetFeedUrl)` = `http(s)://<orchestrator>/api/runs/<runId>/nuget/v3/index.json`.
+  - `DESKCI_NUGET_FEEDS` = ordered JSON list (`deskci-run` → configured static feeds → `nuget.org`).
+  - `DESKCI_NUGET_CONFIG` / `$(DeskCI.NuGetConfig)` = path to an **auto-generated temp `NuGet.config`** created at job start (with `<clear />`, `deskci-run`, all static feeds, and `nuget.org`) and deleted automatically when the job finishes.
+
+#### Persistent Read-Only Static NuGet Feeds (`nugetFeeds:`)
+Expose checked-in `.nupkg` folders (e.g. `QFrame/BinaryPackages/nupkg`) as persistent read-only V3 feeds so remote Kubernetes pods query only what they need instead of syncing the entire folder:
+
+```yaml
+# deskci.yml (per-pipeline; relative paths resolve from workspaceDir)
+# Also supported globally in deskci.config.yml
+nugetFeeds:
+  - name: binary-packages
+    path: QFrame/BinaryPackages/nupkg
+```
+- `GET /api/nuget/feeds` — Lists all registered static feeds and their `indexUrl`.
+- `GET /api/nuget/feeds/{name}/v3/index.json`
+- `GET /api/nuget/feeds/{name}/v3/flatcontainer/{pkgid}/index.json`
+- `GET /api/nuget/feeds/{name}/v3/flatcontainer/{pkgid}/{version}/{file}`
+
+```powershell
+# Using the auto-generated aggregated NuGet.config in PowerShell or bash:
+dotnet restore MySolution.sln --configfile $env:DESKCI_NUGET_CONFIG
+```
 
 ```xml
 <!-- Example run-scoped NuGet.config -->

@@ -110,6 +110,15 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 	if _, ok := job.Variables["DeskCI.ContentDir"]; !ok {
 		vars["DeskCI.ContentDir"] = filepath.Join(artDir, "content")
 	}
+
+	// Generate an aggregated run-scoped NuGet.config when DESKCI_NUGET_FEEDS or
+	// DESKCI_NUGET_FEED_URL is provided so both `dotnet` and `pwsh`/`bash` steps
+	// can restore from deskci-run + static feeds + nuget.org without modifying repo files.
+	if cfgPath, cleanupNuget := writeGeneratedNuGetConfig(job, vars); cfgPath != "" {
+		defer cleanupNuget()
+		vars["DESKCI_NUGET_CONFIG"] = cfgPath
+		vars["DeskCI.NuGetConfig"] = cfgPath
+	}
 	isRemoteAgent := len(pathMaps) > 0
 	if isRemoteAgent {
 		vars["DESKCI_IS_REMOTE_AGENT"] = "true"
@@ -1696,4 +1705,53 @@ func rewriteEphemeralNpmFiles(rootDir, upstreamRegistryURL, proxyURL string) int
 		return nil
 	})
 	return count
+}
+
+// writeGeneratedNuGetConfig creates a temporary run-scoped NuGet.config containing
+// <clear />, deskci-run, any configured static feeds, and nuget.org.
+func writeGeneratedNuGetConfig(job protocol.JobAssignment, vars map[string]string) (string, func()) {
+	noop := func() {}
+	type nugetFeedRef struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	}
+	var feeds []nugetFeedRef
+	if raw := strings.TrimSpace(vars["DESKCI_NUGET_FEEDS"]); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &feeds)
+	}
+	if len(feeds) == 0 {
+		if runURL := strings.TrimSpace(vars["DESKCI_NUGET_FEED_URL"]); runURL != "" {
+			feeds = []nugetFeedRef{
+				{Name: "deskci-run", URL: runURL},
+				{Name: "nuget.org", URL: "https://api.nuget.org/v3/index.json"},
+			}
+		}
+	}
+	if len(feeds) == 0 {
+		return "", noop
+	}
+
+	dir := filepath.Join(os.TempDir(), "deskci-nuget", fmt.Sprintf("%s-%s", job.RunID, job.JobID))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", noop
+	}
+	var sb strings.Builder
+	sb.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+	sb.WriteString("<configuration>\n")
+	sb.WriteString("  <packageSources>\n")
+	sb.WriteString("    <clear />\n")
+	for _, f := range feeds {
+		if strings.TrimSpace(f.Name) == "" || strings.TrimSpace(f.URL) == "" {
+			continue
+		}
+		sb.WriteString(fmt.Sprintf("    <add key=%q value=%q />\n", f.Name, f.URL))
+	}
+	sb.WriteString("  </packageSources>\n")
+	sb.WriteString("</configuration>\n")
+
+	cfgPath := filepath.Join(dir, "NuGet.config")
+	if err := os.WriteFile(cfgPath, []byte(sb.String()), 0o644); err != nil {
+		return "", noop
+	}
+	return cfgPath, func() { _ = os.RemoveAll(dir) }
 }

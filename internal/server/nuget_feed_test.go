@@ -159,3 +159,72 @@ func TestRunScopedNugetV3FeedAndImmutability(t *testing.T) {
 		t.Fatalf("expected 409 on PUT to finished run feed, got %d", code)
 	}
 }
+
+func TestStaticNugetFeedsEndpoints(t *testing.T) {
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				_ = os.Chmod(p, 0o644)
+			}
+			return nil
+		})
+	})
+
+	feedDirA := filepath.Join(dir, "BinaryPackages", "nupkg")
+	feedDirB := filepath.Join(dir, "VendorPackages")
+	_ = os.MkdirAll(feedDirA, 0o755)
+	_ = os.MkdirAll(feedDirB, 0o755)
+
+	pkgA := buildFakeNupkg(t, "Legacy.Core", "2.3.4", "legacy-bytes")
+	pkgB := buildFakeNupkg(t, "Vendor.Lib", "9.0.0", "vendor-bytes")
+	if err := os.WriteFile(filepath.Join(feedDirA, "Legacy.Core.2.3.4.nupkg"), pkgA, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(feedDirB, "Vendor.Lib.9.0.0.nupkg"), pkgB, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	eng := scheduler.NewEngine(st, "http://127.0.0.1:5050", "", dir)
+	eng.RegisterStaticNuGetFeed("binary-packages", feedDirA)
+	eng.RegisterStaticNuGetFeed("vendor", feedDirB)
+
+	srv := New(st, eng)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// List static feeds
+	listResp, err := http.Get(ts.URL + "/api/nuget/feeds")
+	if err != nil || listResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/nuget/feeds failed: err=%v resp=%v", err, listResp)
+	}
+	var list []map[string]any
+	_ = json.NewDecoder(listResp.Body).Decode(&list)
+	listResp.Body.Close()
+	if len(list) != 2 {
+		t.Fatalf("expected 2 static feeds, got %+v", list)
+	}
+
+	// Verify V3 index + versions + download on binary-packages
+	dlResp, err := http.Get(ts.URL + "/api/nuget/feeds/binary-packages/v3/flatcontainer/legacy.core/2.3.4/legacy.core.2.3.4.nupkg")
+	if err != nil || dlResp.StatusCode != http.StatusOK {
+		t.Fatalf("static feed download failed: err=%v resp=%v", err, dlResp)
+	}
+	got, _ := io.ReadAll(dlResp.Body)
+	dlResp.Body.Close()
+	if !bytes.Equal(got, pkgA) {
+		t.Fatalf("static feed nupkg bytes mismatch")
+	}
+
+	// Verify vendor feed serves its package independently
+	vResp, err := http.Get(ts.URL + "/api/nuget/feeds/vendor/v3/flatcontainer/vendor.lib/index.json")
+	if err != nil || vResp.StatusCode != http.StatusOK {
+		t.Fatalf("vendor feed versions failed: err=%v resp=%v", err, vResp)
+	}
+	vResp.Body.Close()
+}

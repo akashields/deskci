@@ -44,10 +44,12 @@ import { SettingsPage } from './components/SettingsPage';
 import { PipelineModal, type PipelineModalMode } from './components/PipelineModal';
 import { HistoryPage } from './components/HistoryPage';
 import { SplitResizer, usePersistedWidth } from './components/SplitResizer';
+import { NugetPackageExplorer } from './components/NugetPackageExplorer';
 
 export default function App() {
   const [nav, setNav] = useState<'runs' | 'editor' | 'history' | 'agents' | 'docs' | 'settings'>('runs');
   const [pendingEditJobId, setPendingEditJobId] = useState<string | null>(null);
+  const [inspectArtifact, setInspectArtifact] = useState<{ name: string; path: string } | null>(null);
   const [subTab, setSubTab] = useState<'dag' | 'gantt' | 'artifacts'>('dag');
   const [connected, setConnected] = useState(false);
 
@@ -699,32 +701,61 @@ export default function App() {
                             No artifacts published in <code>{run.artifactsDir}</code> yet.
                           </div>
                         ) : (
-                          <table className="art-table">
-                            <thead>
-                              <tr>
-                                <th>Artifact File</th>
-                                <th>Source</th>
-                                <th>Size</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {artifacts.map((a) => (
-                                <tr key={`${a.name}/${a.path}`}>
-                                  <td>
-                                    <a
-                                      href={`/api/runs/${run.id}/artifacts/default/${a.path}`}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                    >
-                                      {a.path}
-                                    </a>
-                                  </td>
-                                  <td>{a.name}</td>
-                                  <td>{(a.size / 1024).toFixed(1)} KB</td>
+                          <>
+                            <table className="art-table">
+                              <thead>
+                                <tr>
+                                  <th>Artifact File</th>
+                                  <th>Source</th>
+                                  <th>Size</th>
+                                  <th style={{ width: 90 }} />
                                 </tr>
-                              ))}
-                            </tbody>
-                          </table>
+                              </thead>
+                              <tbody>
+                                {artifacts.map((a) => {
+                                  const isNupkg = a.path.toLowerCase().endsWith('.nupkg');
+                                  const isInspecting =
+                                    inspectArtifact?.name === a.name && inspectArtifact?.path === a.path;
+                                  return (
+                                    <tr key={`${a.name}/${a.path}`}>
+                                      <td>
+                                        <a
+                                          href={`/api/runs/${run.id}/artifacts/${encodeURIComponent(a.name || 'default')}/${a.path}`}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                        >
+                                          {a.path}
+                                        </a>
+                                      </td>
+                                      <td>{a.name}</td>
+                                      <td>{(a.size / 1024).toFixed(1)} KB</td>
+                                      <td style={{ textAlign: 'right' }}>
+                                        {isNupkg && (
+                                          <button
+                                            type="button"
+                                            className={`btn-ghost small ${isInspecting ? 'active-btn' : ''}`}
+                                            onClick={() =>
+                                              setInspectArtifact(isInspecting ? null : { name: a.name, path: a.path })
+                                            }
+                                          >
+                                            {isInspecting ? 'Hide' : 'Inspect'}
+                                          </button>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                            {inspectArtifact && (
+                              <NugetPackageExplorer
+                                runId={run.id}
+                                artifactName={inspectArtifact.name}
+                                artifactPath={inspectArtifact.path}
+                                onClose={() => setInspectArtifact(null)}
+                              />
+                            )}
+                          </>
                         )}
                       </div>
                     )}

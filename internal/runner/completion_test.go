@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"os"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,5 +57,39 @@ func TestExecuteJobDoesNotHangOnInheritedPipeAfterExit(t *testing.T) {
 	}
 	if len(stepStatuses) < 2 || stepStatuses[len(stepStatuses)-1] != "succeeded" {
 		t.Fatalf("expected final step status=succeeded, got %v", stepStatuses)
+	}
+}
+
+func TestWriteGeneratedNuGetConfig(t *testing.T) {
+	job := protocol.JobAssignment{RunID: "run-cfg-1", JobID: "Build_App"}
+	vars := map[string]string{
+		"DESKCI_NUGET_FEEDS": `[
+			{"name":"deskci-run","url":"http://vm114:5050/api/runs/run-cfg-1/nuget/v3/index.json"},
+			{"name":"deskci-binary-packages","url":"http://vm114:5050/api/nuget/feeds/binary-packages/v3/index.json"},
+			{"name":"nuget.org","url":"https://api.nuget.org/v3/index.json"}
+		]`,
+	}
+	cfgPath, cleanup := writeGeneratedNuGetConfig(job, vars)
+	if cfgPath == "" {
+		t.Fatalf("expected generated NuGet.config path")
+	}
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{
+		"<clear />",
+		`key="deskci-run"`,
+		`key="deskci-binary-packages"`,
+		`key="nuget.org"`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("generated NuGet.config missing %s:\n%s", want, s)
+		}
+	}
+	cleanup()
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("expected temp NuGet.config cleaned up")
 	}
 }

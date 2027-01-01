@@ -1,5 +1,11 @@
 package pipeline
 
+// NuGetFeedSpec declares a static folder of .nupkg files exposed as a read-only NuGet V3 feed.
+type NuGetFeedSpec struct {
+	Name string `yaml:"name" json:"name"`
+	Path string `yaml:"path" json:"path"`
+}
+
 // RawPipeline is the YAML representation of an deskci.yml file (or included fragment).
 type RawPipeline struct {
 	Name              string            `yaml:"name"`
@@ -9,6 +15,7 @@ type RawPipeline struct {
 	Variables         map[string]string `yaml:"variables"`
 	Locks             map[string]int    `yaml:"locks"`
 	Tools             StringList        `yaml:"tools"`
+	NuGetFeeds        []NuGetFeedSpec   `yaml:"nugetFeeds"`
 	Include           []string          `yaml:"include"`
 	Stages            []RawStage        `yaml:"stages"`
 }
@@ -267,6 +274,7 @@ type Pipeline struct {
 	Variables         map[string]string `json:"variables"`
 	Locks             map[string]int    `json:"locks"`
 	ToolPaths         []string          `json:"tools,omitempty"`
+	NuGetFeeds        []NuGetFeedSpec   `json:"nugetFeeds,omitempty"`
 	Stages            []Stage           `json:"stages"`
 	Jobs              map[string]*Job   `json:"jobs"`
 	Order             []string          `json:"order"` // Topological order of job IDs

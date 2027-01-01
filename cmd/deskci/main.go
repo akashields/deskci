@@ -101,6 +101,11 @@ func newUpCmd() *cobra.Command {
 
 			serverURL := buildServerURL(listen, publicURL, tlsConfig != nil)
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
+			if fileCfg != nil {
+				for _, nf := range fileCfg.NuGetFeeds {
+					eng.RegisterStaticNuGetFeed(nf.Name, config.ResolvePath(fileCfg.SourceDir, nf.Path))
+				}
+			}
 			if pipelinesDir != "" || file != "" || workspace != "" {
 				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
 			}
@@ -217,6 +222,11 @@ func newServerCmd() *cobra.Command {
 
 			serverURL := buildServerURL(listen, publicURL, tlsConfig != nil)
 			eng := scheduler.NewEngine(st, serverURL, file, workspace)
+			if fileCfg != nil {
+				for _, nf := range fileCfg.NuGetFeeds {
+					eng.RegisterStaticNuGetFeed(nf.Name, config.ResolvePath(fileCfg.SourceDir, nf.Path))
+				}
+			}
 			if pipelinesDir != "" || file != "" || workspace != "" {
 				_ = eng.UpdatePaths(pipelinesDir, file, workspace, false)
 			}
