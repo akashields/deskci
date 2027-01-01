@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -208,8 +209,9 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 			continue
 		}
 
+		stepStartedAt := time.Now().UTC()
 		cb.OnStepUpdate(protocol.StepUpdatePayload{
-			RunID: job.RunID, JobID: job.JobID, StepIndex: i, Status: "running", Timestamp: time.Now().UTC(),
+			RunID: job.RunID, JobID: job.JobID, StepIndex: i, Status: "running", Timestamp: stepStartedAt,
 		})
 
 		stepCtx := ctx
@@ -244,6 +246,10 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 				}
 			}
 		}
+
+		stepDur := time.Since(stepStartedAt).Round(time.Millisecond)
+		log.Printf("[runner] step finished runId=%s jobId=%s stepIndex=%d exitCode=%d status=%s duration=%s processFinished=true",
+			job.RunID, job.JobID, i, exitCode, status, stepDur)
 
 		cb.OnStepUpdate(protocol.StepUpdatePayload{
 			RunID: job.RunID, JobID: job.JobID, StepIndex: i, Status: status, ExitCode: exitCode, Timestamp: time.Now().UTC(),
@@ -437,17 +443,34 @@ func runSingleStep(
 	go consume(stdoutPipe, "stdout")
 	go consume(stderrPipe, "stderr")
 
-	// Wait for pipes to drain, but never hang indefinitely after cancellation
-	// if a grandchild process (e.g. VBCSCompiler / MSBuild node) inherited the pipe handle.
+	// Wait for the main process to exit FIRST (in parallel with pipe readers draining).
+	// If a grandchild process (e.g. VBCSCompiler / Roslyn / MSBuild node on Linux or Windows)
+	// inherited stdout/stderr pipe handles, force-close the pipes shortly after the main process
+	// exits instead of hanging forever until job timeout cancels a succeeded build.
 	readersDone := make(chan struct{})
 	go func() {
 		wg.Wait()
 		close(readersDone)
 	}()
 
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+
+	var waitErr error
 	select {
-	case <-readersDone:
+	case waitErr = <-waitCh:
+		// Process exited cleanly or with exit code: give readers up to 3s to flush buffered output.
+		select {
+		case <-readersDone:
+		case <-time.After(3 * time.Second):
+			_ = stdoutPipe.Close()
+			_ = stderrPipe.Close()
+			emitLog(stepIdx, "system", "Force-closed inherited output pipes 3s after process exit")
+		}
 	case <-ctx.Done():
+		// Cancelled or timed out: force-close pipes if readers don't drain within 3s, then reap cmd.
 		select {
 		case <-readersDone:
 		case <-time.After(3 * time.Second):
@@ -455,9 +478,9 @@ func runSingleStep(
 			_ = stderrPipe.Close()
 			emitLog(stepIdx, "system", "Force-closed output pipes after cancel timeout")
 		}
+		waitErr = <-waitCh
 	}
 
-	waitErr := cmd.Wait()
 	if waitErr != nil {
 		if ee, ok := waitErr.(*exec.ExitError); ok {
 			return ee.ExitCode(), waitErr

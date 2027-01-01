@@ -280,8 +280,15 @@ func (a *Agent) executeAssignedJob(parentCtx context.Context, job protocol.JobAs
 			if !firstStepLogged && p.Status == "running" {
 				firstStepLogged = true
 				if !a.cfg.Quiet {
-					log.Printf("[agent %s] first step dispatched %s/%s step=%d", a.cfg.Name, job.RunID, job.JobID, p.StepIndex)
+					log.Printf("[agent %s] first step dispatched runId=%s jobId=%s stepIndex=%d agentId=%s", a.cfg.Name, job.RunID, job.JobID, p.StepIndex, a.id)
 				}
+			}
+			isTerminal := p.Status == "succeeded" || p.Status == "failed" || p.Status == "cancelled" || p.Status == "skipped"
+			if isTerminal {
+				sent, retries, err := a.sendWithRetry(protocol.MsgStepUpdate, p, 3, 200*time.Millisecond)
+				log.Printf("[agent %s] step_update sent=%v retries=%d runId=%s jobId=%s stepIndex=%d agentId=%s status=%s exitCode=%d err=%v",
+					a.cfg.Name, sent, retries, job.RunID, job.JobID, p.StepIndex, a.id, p.Status, p.ExitCode, err)
+				return
 			}
 			_ = a.send(protocol.MsgStepUpdate, p)
 		},
@@ -296,25 +303,48 @@ func (a *Agent) executeAssignedJob(parentCtx context.Context, job protocol.JobAs
 		},
 	})
 
-	_ = a.send(protocol.MsgJobComplete, protocol.JobCompletePayload{
+	completePayload := protocol.JobCompletePayload{
 		RunID:    job.RunID,
 		JobID:    job.JobID,
 		Status:   res.Status,
 		ExitCode: res.ExitCode,
 		ErrorMsg: res.ErrorMsg,
 		Outputs:  res.Outputs,
-	})
+	}
+	sent, retries, err := a.sendWithRetry(protocol.MsgJobComplete, completePayload, 3, 200*time.Millisecond)
+	log.Printf("[agent %s] job_complete completionRequestSent=%v completionRetries=%d runId=%s jobId=%s agentId=%s status=%s exitCode=%d err=%v",
+		a.cfg.Name, sent, retries, job.RunID, job.JobID, a.id, res.Status, res.ExitCode, err)
 
 	if a.cfg.MaxJobs > 0 {
 		a.mu.Lock()
 		a.cfg.doneCount++
-		shouldStop := a.cfg.doneCount >= a.cfg.MaxJobs
+		done := a.cfg.doneCount
+		shouldStop := done >= a.cfg.MaxJobs
 		conn := a.conn
 		a.mu.Unlock()
+		log.Printf("[agent %s] max-jobs progress %d/%d (disconnect=%v)", a.cfg.Name, done, a.cfg.MaxJobs, shouldStop)
 		if shouldStop && conn != nil {
 			_ = conn.Close()
 		}
 	}
+}
+
+func (a *Agent) sendWithRetry(msgType string, payload any, attempts int, backoff time.Duration) (bool, int, error) {
+	if attempts <= 0 {
+		attempts = 1
+	}
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		if err := a.send(msgType, payload); err == nil {
+			return true, i, nil
+		} else {
+			lastErr = err
+		}
+		if i+1 < attempts {
+			time.Sleep(backoff << i)
+		}
+	}
+	return false, attempts - 1, lastErr
 }
 
 func (a *Agent) send(msgType string, payload any) error {

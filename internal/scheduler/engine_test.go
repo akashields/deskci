@@ -304,3 +304,72 @@ stages:
 		t.Fatalf("expected 0 stale leases once running, got %d", n)
 	}
 }
+
+func TestSameAgentDependencyChainAndHeartbeatReconcile(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	yml := `
+name: Same Agent Chain Test
+stages:
+  - stage: Build
+    jobs:
+      - job: Build_FeatureManagement
+        steps: [{ pwsh: echo FM }]
+      - job: Build_ApiSharedLibrary
+        dependsOn: [Build_FeatureManagement]
+        steps: [{ pwsh: echo API }]
+`
+	pFile := filepath.Join(dir, "deskci.yml")
+	if err := os.WriteFile(pFile, []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewEngine(st, "http://127.0.0.1:5050", pFile, dir)
+	s1 := &mockSender{}
+	eng.RegisterAgent(s1, protocol.RegisterPayload{
+		AgentID: "k8s-1", Name: "k8s-linux-pool", OS: "linux", Arch: "amd64", Slots: 1, Ephemeral: true,
+	})
+
+	run, err := eng.StartRun(StartRunRequest{PipelineFile: pFile, WorkspaceDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leased := s1.popAll()
+	if len(leased) != 1 || leased[0].JobID != "Build_FeatureManagement" {
+		t.Fatalf("expected Build_FeatureManagement first, got %+v", leased)
+	}
+
+	// Complete first job: same agent must stay registered and immediately receive Build_ApiSharedLibrary
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_FeatureManagement", StepIndex: 0, Status: "running"})
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_FeatureManagement", StepIndex: 0, Status: "succeeded", ExitCode: 0})
+	eng.HandleJobComplete(protocol.JobCompletePayload{RunID: run.ID, JobID: "Build_FeatureManagement", Status: "succeeded", ExitCode: 0})
+
+	leased = s1.popAll()
+	if len(leased) != 1 || leased[0].JobID != "Build_ApiSharedLibrary" {
+		t.Fatalf("expected Build_ApiSharedLibrary dispatched to same agent, got %+v", leased)
+	}
+
+	// Move second job to running, then simulate agent reporting busySlots=0 on 2 consecutive heartbeats
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_ApiSharedLibrary", StepIndex: 0, Status: "running"})
+	eng.HandleHeartbeat(protocol.HeartbeatPayload{AgentID: "k8s-1", BusySlots: 0})
+	eng.HandleHeartbeat(protocol.HeartbeatPayload{AgentID: "k8s-1", BusySlots: 0})
+
+	jobs, err := st.GetJobRuns(run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var apiStatus string
+	for _, j := range jobs {
+		if j.JobID == "Build_ApiSharedLibrary" {
+			apiStatus = j.Status
+		}
+	}
+	if apiStatus != "failed" {
+		t.Fatalf("expected heartbeat reconciliation to mark stalled running job failed, got %s", apiStatus)
+	}
+}

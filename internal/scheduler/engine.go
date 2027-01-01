@@ -52,10 +52,11 @@ type LockSnapshot struct {
 }
 
 type connectedAgent struct {
-	record      store.AgentRecord
-	sender      AgentSender
-	activeSlots map[int]string // slotIndex -> "runID:jobID"
-	ephemeral   bool
+	record        store.AgentRecord
+	sender        AgentSender
+	activeSlots   map[int]string // slotIndex -> "runID:jobID"
+	ephemeral     bool
+	zeroBusyBeats int
 }
 
 type activeRun struct {
@@ -1240,11 +1241,58 @@ func (e *Engine) UnregisterAgent(agentID string) {
 
 func (e *Engine) HandleHeartbeat(hb protocol.HeartbeatPayload) {
 	e.mu.Lock()
-	if ag, ok := e.agents[hb.AgentID]; ok {
-		ag.record.LastSeenAt = time.Now().UTC()
-		_ = e.store.UpsertAgent(&ag.record)
+	ag, ok := e.agents[hb.AgentID]
+	if !ok {
+		e.mu.Unlock()
+		return
+	}
+	ag.record.LastSeenAt = time.Now().UTC()
+	var staleKeys []string
+	if hb.BusySlots == 0 && len(ag.activeSlots) > 0 {
+		ag.zeroBusyBeats++
+		if ag.zeroBusyBeats >= 2 {
+			for slotIdx, key := range ag.activeSlots {
+				// Only reconcile jobs that are not brand-new leases (<15s old)
+				if started, has := e.leasedAt[key]; has && time.Since(started) < 15*time.Second {
+					continue
+				}
+				staleKeys = append(staleKeys, key)
+				delete(ag.activeSlots, slotIdx)
+			}
+			if len(staleKeys) > 0 {
+				ag.record.BusySlots = len(ag.activeSlots)
+				ag.zeroBusyBeats = 0
+				log.Printf("[scheduler] agent %s reported busySlots=0 for consecutive heartbeats while orchestrator held %v — reconciling stale jobs", ag.record.Name, staleKeys)
+			}
+		}
+	} else {
+		ag.zeroBusyBeats = 0
+	}
+	_ = e.store.UpsertAgent(&ag.record)
+	recCopy := ag.record
+
+	var events []protocol.UIEvent
+	if len(staleKeys) > 0 {
+		events = append(events, protocol.UIEvent{Type: "agent_updated", Data: recCopy})
+		for _, key := range staleKeys {
+			parts := strings.SplitN(key, ":", 2)
+			if len(parts) == 2 {
+				events = append(events, e.handleJobCompleteLocked(protocol.JobCompletePayload{
+					RunID:    parts[0],
+					JobID:    parts[1],
+					Status:   "failed",
+					ExitCode: -1,
+					ErrorMsg: fmt.Sprintf("agent %s reported no active process or lease on consecutive heartbeats", recCopy.Name),
+				})...)
+			}
+		}
+		e.dispatchLocked()
 	}
 	e.mu.Unlock()
+
+	for _, evt := range events {
+		e.broadcast(evt)
+	}
 }
 
 func (e *Engine) SetAgentDrained(agentID string, drained bool) (*store.AgentRecord, error) {
