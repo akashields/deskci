@@ -315,6 +315,7 @@ func (e *Engine) HandleLeaseAck(p protocol.LeaseAckPayload) {
 		// Never requeue if the owning agent says the job is already active on it.
 		if strings.Contains(strings.ToLower(p.ErrorMsg), "already active") {
 			e.leaseAcked[key] = true
+			delete(e.leasedAt, key)
 			e.mu.Unlock()
 			log.Printf("[scheduler] WARN lease_ack already-active treated as accepted: runId=%s jobId=%s candidateAgentId=%s currentOwnerAgentId=%s action=ignore dbBefore=%s dbAfter=%s",
 				p.RunID, p.JobID, p.AgentID, ownerID, dbBefore, dbBefore)
@@ -334,13 +335,17 @@ func (e *Engine) HandleLeaseAck(p protocol.LeaseAckPayload) {
 
 	if jr.Status == "leased" {
 		e.leaseAcked[key] = true
+		// Once the authoritative owner acknowledges the lease, clear the lease-to-start
+		// timeout so slow source-sync/extraction (e.g. large Windows repos) never causes
+		// premature requeueing or duplicate leases on other pods.
+		delete(e.leasedAt, key)
 		if jr.ErrorMsg != "" {
 			jr.ErrorMsg = ""
 			_ = retryDBWrite(fmt.Sprintf("clear error %s/%s", p.RunID, p.JobID), func() error {
 				return e.store.UpdateJobRun(jr)
 			})
 		}
-		log.Printf("[scheduler] lease_ack accepted runId=%s jobId=%s candidateAgentId=%s currentOwnerAgentId=%s slotIndex=%d action=accept dbBefore=%s dbAfter=%s",
+		log.Printf("[scheduler] lease_ack accepted (timeout cleared) runId=%s jobId=%s candidateAgentId=%s currentOwnerAgentId=%s slotIndex=%d action=accept dbBefore=%s dbAfter=%s",
 			p.RunID, p.JobID, p.AgentID, ownerID, jr.SlotIndex, dbBefore, jr.Status)
 	} else {
 		log.Printf("[scheduler] WARN lease_ack late/duplicate accept ignored runId=%s jobId=%s candidateAgentId=%s currentOwnerAgentId=%s action=ignore dbBefore=%s dbAfter=%s",

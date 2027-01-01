@@ -66,10 +66,14 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 	localHost, _ := os.Hostname()
 	isRemoteHost := job.OrchestratorHost != "" && localHost != "" && !strings.EqualFold(localHost, job.OrchestratorHost)
 	if strings.EqualFold(job.Sources, "sync") && isRemoteHost && job.ServerURL != "" {
+		syncStart := time.Now()
+		log.Printf("[runner] syncing sources runId=%s jobId=%s from=%s", job.RunID, job.JobID, job.ServerURL)
 		syncedDir, syncErr := downloadAndExtractSources(ctx, job.ServerURL, job.RunID, job.JobID, cb.WorkDir)
 		if syncErr != nil {
+			log.Printf("[runner] source sync failed runId=%s jobId=%s duration=%s err=%v", job.RunID, job.JobID, time.Since(syncStart).Round(time.Millisecond), syncErr)
 			return JobResult{Status: "failed", ExitCode: 1, ErrorMsg: fmt.Sprintf("source sync failed: %v", syncErr)}
 		}
+		log.Printf("[runner] sources ready runId=%s jobId=%s dir=%s duration=%s", job.RunID, job.JobID, syncedDir, time.Since(syncStart).Round(time.Millisecond))
 		wsDir = syncedDir
 		defer os.RemoveAll(syncedDir) // Auto-cleanup ephemeral workspace on remote dev machines
 		if !filepath.IsAbs(artDir) || len(pathMaps) == 0 {

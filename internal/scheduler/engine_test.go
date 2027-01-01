@@ -268,24 +268,28 @@ stages:
 		return store.JobRunRecord{}
 	}
 
-	// Confirm ack keeps status == leased until first step begins
+	// 1. Unacknowledged lease past timeout MUST release slot, log reason, and requeue
+	jr := getJob()
+	requeued := eng.CheckStaleLeases(jr.StartedAt.Add(1 * 1e9))
+	if requeued != 1 {
+		t.Fatalf("expected 1 unacked stale lease requeued, got %d", requeued)
+	}
+
+	// 2. Confirm ack keeps status == leased AND clears timeout so slow source sync never requeues
 	eng.HandleLeaseAck(protocol.LeaseAckPayload{
 		AgentID: "local-1", RunID: run.ID, JobID: "ApiShared", SlotIndex: 0, Accepted: true,
 	})
-	jr := getJob()
+	jr = getJob()
 	if jr.Status != "leased" {
 		t.Fatalf("expected status=leased after ack before first step, got %s", jr.Status)
 	}
-
-	// Advance past timeout -> CheckStaleLeases must release slot, log reason, and requeue
-	requeued := eng.CheckStaleLeases(jr.StartedAt.Add(1 * 1e9))
-	if requeued != 1 {
-		t.Fatalf("expected 1 stale lease requeued, got %d", requeued)
+	if n := eng.CheckStaleLeases(jr.StartedAt.Add(120 * 1e9)); n != 0 {
+		t.Fatalf("expected 0 stale leases once acknowledged (slow source sync), got %d", n)
 	}
 
-	// Now reject lease explicitly -> must immediately requeue without waiting for timeout
+	// 3. Explicit non-already-active reject from owner immediately requeues without waiting for timeout
 	eng.HandleLeaseAck(protocol.LeaseAckPayload{
-		AgentID: "local-1", RunID: run.ID, JobID: "ApiShared", SlotIndex: 0, Accepted: false, ErrorMsg: "busy",
+		AgentID: "local-1", RunID: run.ID, JobID: "ApiShared", SlotIndex: 0, Accepted: false, ErrorMsg: "disk full",
 	})
 	logs, _ := st.ReadLogs(run.ID, "ApiShared")
 	if len(logs) == 0 {
