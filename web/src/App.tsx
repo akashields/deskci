@@ -45,8 +45,12 @@ import { PipelineModal, type PipelineModalMode } from './components/PipelineModa
 import { HistoryPage } from './components/HistoryPage';
 import { SplitResizer, usePersistedWidth } from './components/SplitResizer';
 import { NugetPackageExplorer } from './components/NugetPackageExplorer';
+import { ConfigWizard } from './components/ConfigWizard';
 
 export default function App() {
+  if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mode') === 'init-config') {
+    return <ConfigWizard standalone />;
+  }
   const [nav, setNav] = useState<'runs' | 'editor' | 'history' | 'agents' | 'docs' | 'settings'>('runs');
   const [pendingEditJobId, setPendingEditJobId] = useState<string | null>(null);
   const [inspectArtifact, setInspectArtifact] = useState<{ name: string; path: string } | null>(null);

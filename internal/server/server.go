@@ -140,6 +140,7 @@ func (s *Server) registerRoutes() {
 	s.registerMCPRoutes()
 	s.registerSettingsRoutes()
 	s.registerPipelineRegistryRoutes()
+	registerInitConfigRoutes(s.mux, s.store.DataDir())
 	s.registerHistoryRoutes()
 	s.registerPickerRoutes()
 

@@ -258,6 +258,30 @@ export const api = {
         files: { path: string; category: string; size: number; note?: string }[];
       }[]
     >('/api/pipelines/analyze'),
+  initConfigDefaults: () =>
+    jsonFetch<{ dir: string }>('/api/init-config/defaults'),
+  initConfigLoad: (dir: string) =>
+    jsonFetch<{ dir: string; exists: boolean; path: string; content?: string; config?: Record<string, any> }>(
+      '/api/init-config/load',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dir }) }
+    ),
+  initConfigSave: (dir: string, content: string, overwrite: boolean) =>
+    jsonFetch<{ saved: boolean; path: string; dir: string }>(
+      '/api/init-config/save',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dir, content, overwrite }) }
+    ),
+  initConfigTestTLS: (payload: {
+    baseDir?: string;
+    pfxFile?: string;
+    pfxPassword?: string;
+    certFile?: string;
+    keyFile?: string;
+    thumbprint?: string;
+  }) =>
+    jsonFetch<{ ok: boolean; subject?: string; issuer?: string; notAfter?: string; dnsNames?: string[]; message: string }>(
+      '/api/init-config/test-tls',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
+    ),
 };
 
 export function formatDuration(start?: string, end?: string): string {

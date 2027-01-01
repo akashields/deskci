@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type { ConfigItem, ConfigResponse } from '../types';
+import { ConfigWizard } from './ConfigWizard';
 
 interface SettingsPageProps {
   onSaved?: (msg: string) => void;
@@ -392,6 +393,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onSaved }) => {
             )}
           </section>
         ))}
+
+        <section className="settings-group">
+          <h2>Startup Config Wizard (<code>deskci.config.yml</code>)</h2>
+          <ConfigWizard />
+        </section>
 
         <section className="settings-group">
           <h2>AI Workspace, Backup &amp; Pipeline Hygiene</h2>

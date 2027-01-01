@@ -50,6 +50,7 @@ func main() {
 		newValidateCmd(),
 		newSchemaCmd(),
 		newArtifactsCmd(),
+		newInitConfigCmd(),
 	)
 
 	if err := root.Execute(); err != nil {
