@@ -295,6 +295,40 @@ body.is-resizing, body.is-resizing * {
   user-select: none !important;
 }
 
+/* Inline CodeMirror Matrix row action widget */
+.cm-matrix-widget {
+  margin-left: 10px;
+  padding: 0 7px;
+  font-size: 11px;
+  line-height: 1.45;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  color: #d2a8ff;
+  background: rgba(163, 113, 247, 0.16);
+  border: 1px solid rgba(163, 113, 247, 0.45);
+  border-radius: 4px;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.cm-matrix-widget:hover {
+  background: rgba(163, 113, 247, 0.28);
+  color: #f0e6ff;
+}
+.outline-badge.kind-matrix { color: #d2a8ff; background: rgba(163,113,247,0.18); }
+
+/* Selected job quick-nav bar under Live DAG Preview header */
+.preview-selected-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 6px 12px; background: var(--surface-2); border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.preview-sel-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.preview-sel-label strong { color: var(--text); font-family: var(--font-mono); }
+.preview-sel-actions { display: flex; align-items: center; gap: 4px; }
+.preview-sel-actions .lens-btn { display: inline-flex; align-items: center; gap: 4px; }
+.preview-sel-actions .lens-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.matrix-row-focused { background: rgba(163, 113, 247, 0.16) !important; transition: background 0.3s ease; }
+
 /* Agents & Locks */
 .main-full { flex: 1; overflow-y: auto; padding: 20px 28px; }
 .agents-view { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 28px; }

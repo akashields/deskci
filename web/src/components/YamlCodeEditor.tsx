@@ -1,7 +1,10 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
-import { EditorState } from '@codemirror/state';
+import { EditorState, RangeSetBuilder, StateField } from '@codemirror/state';
 import {
+  Decoration,
+  type DecorationSet,
   EditorView,
+  WidgetType,
   drawSelection,
   highlightActiveLine,
   highlightActiveLineGutter,
@@ -25,6 +28,7 @@ import {
 import { yaml } from '@codemirror/lang-yaml';
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search';
 import { tags as t } from '@lezer/highlight';
+import { findMatrixRowAtOffset } from '../yamlBlocks';
 
 export interface YamlCodeEditorHandle {
   focus: () => void;
@@ -36,6 +40,35 @@ interface YamlCodeEditorProps {
   value: string;
   onChange: (next: string) => void;
   onCursorChange?: (offset: number) => void;
+  onOpenMatrixRow?: (jobName: string) => void;
+}
+
+class MatrixRowWidget extends WidgetType {
+  constructor(
+    readonly jobName: string,
+    readonly onOpen: () => void
+  ) {
+    super();
+  }
+  eq(other: MatrixRowWidget) {
+    return other.jobName === this.jobName;
+  }
+  toDOM() {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'cm-matrix-widget';
+    btn.textContent = '⊞ Matrix Table';
+    btn.title = `Edit "${this.jobName}" in Matrix Table`;
+    btn.onmousedown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.onOpen();
+    };
+    return btn;
+  }
+  ignoreEvent() {
+    return true;
+  }
 }
 
 const deskciHighlight = HighlightStyle.define([
@@ -125,16 +158,43 @@ const deskciTheme = EditorView.theme(
 );
 
 export const YamlCodeEditor = forwardRef<YamlCodeEditorHandle, YamlCodeEditorProps>(
-  ({ value, onChange, onCursorChange }, ref) => {
+  ({ value, onChange, onCursorChange, onOpenMatrixRow }, ref) => {
     const hostRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
     const onChangeRef = useRef(onChange);
     const onCursorRef = useRef(onCursorChange);
+    const onOpenMatrixRef = useRef(onOpenMatrixRow);
     onChangeRef.current = onChange;
     onCursorRef.current = onCursorChange;
+    onOpenMatrixRef.current = onOpenMatrixRow;
 
     useEffect(() => {
       if (!hostRef.current) return;
+
+      const buildMatrixDeco = (state: EditorState): DecorationSet => {
+        const builder = new RangeSetBuilder<Decoration>();
+        const head = state.selection.main.head;
+        const row = findMatrixRowAtOffset(state.doc.toString(), head);
+        if (row && onOpenMatrixRef.current) {
+          const line = state.doc.lineAt(head);
+          builder.add(
+            line.to,
+            line.to,
+            Decoration.widget({
+              widget: new MatrixRowWidget(row.name, () => onOpenMatrixRef.current?.(row.name)),
+              side: 1,
+            })
+          );
+        }
+        return builder.finish();
+      };
+
+      const matrixRowField = StateField.define<DecorationSet>({
+        create: (state) => buildMatrixDeco(state),
+        update: (deco, tr) =>
+          tr.docChanged || tr.selection ? buildMatrixDeco(tr.state) : deco,
+        provide: (f) => EditorView.decorations.from(f),
+      });
 
       const state = EditorState.create({
         doc: value,
@@ -154,6 +214,7 @@ export const YamlCodeEditor = forwardRef<YamlCodeEditorHandle, YamlCodeEditorPro
           yaml(),
           syntaxHighlighting(deskciHighlight),
           deskciTheme,
+          matrixRowField,
           keymap.of([
             ...foldKeymap,
             ...searchKeymap,

@@ -351,6 +351,49 @@ export function findMatrixRowRange(
 }
 
 /**
+ * If `offset` lies on a matrix row line (either `- { name: Foo ... }` or `- name: Foo`),
+ * returns that row's name and range so the editor can show an inline Matrix Table action.
+ */
+export function findMatrixRowAtOffset(
+  yamlText: string,
+  offset: number
+): { name: string; startOffset: number; endOffset: number; startLine: number } | null {
+  if (!yamlText || !yamlText.includes('matrix:')) return null;
+  const normalized = yamlText.replace(/\r\n/g, '\n');
+  const clamped = Math.max(0, Math.min(offset, normalized.length));
+  const lineStart = normalized.lastIndexOf('\n', Math.max(0, clamped - 1)) + 1;
+  const lineEndRaw = normalized.indexOf('\n', lineStart);
+  const lineEnd = lineEndRaw === -1 ? normalized.length : lineEndRaw;
+  const line = normalized.slice(lineStart, lineEnd);
+
+  // Quick check: must match flow object `{ name: X ... }` or block list `- name: X`
+  const flowMatch = line.match(/^\s*-\s*\{\s*name:\s*["']?([^"',}\s]+)["']?/);
+  const blockMatch = !flowMatch ? line.match(/^\s*-\s*name:\s*["']?([^"',\s]+)["']?\s*$/) : null;
+  const match = flowMatch || blockMatch;
+  if (!match) return null;
+
+  // Verify this line sits under a `matrix:` key (walk upward looking for lesser indent)
+  const myIndent = (line.match(/^(\s*)/)?.[1] ?? '').length;
+  const beforeLines = normalized.slice(0, lineStart).split('\n');
+  let insideMatrix = false;
+  for (let i = beforeLines.length - 1; i >= 0; i--) {
+    const prev = beforeLines[i];
+    if (!prev.trim() || prev.trim().startsWith('#')) continue;
+    const ind = (prev.match(/^(\s*)/)?.[1] ?? '').length;
+    if (ind < myIndent) {
+      if (/^\s*matrix:\s*$/.test(prev)) {
+        insideMatrix = true;
+      }
+      break;
+    }
+  }
+  if (!insideMatrix) return null;
+
+  const startLine = beforeLines.length;
+  return { name: match[1], startOffset: lineStart, endOffset: lineEnd, startLine };
+}
+
+/**
  * Return the innermost YAML block containing the given character offset.
  */
 export function blockAtOffset(blocks: YamlBlock[], offset: number): YamlBlock | null {

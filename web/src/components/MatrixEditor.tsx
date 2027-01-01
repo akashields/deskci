@@ -9,6 +9,8 @@ interface MatrixEditorProps {
   availableLocks: string[];
   pipelineId?: string;
   activePath?: string;
+  focusRowName?: string | null;
+  onFocusedRow?: () => void;
   onChange: (nextYaml: string) => void;
 }
 
@@ -86,10 +88,13 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
   availableLocks,
   pipelineId,
   activePath,
+  focusRowName,
+  onFocusedRow,
   onChange,
 }) => {
   const [newColName, setNewColName] = useState('');
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
+  const [highlightedRow, setHighlightedRow] = useState<string | null>(null);
   const [templateParams, setTemplateParams] = useState<Record<string, TemplateParamSpec[]>>({});
 
   const { blocks, parseError } = useMemo(() => {
@@ -153,6 +158,26 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
       };
     }
   }, [yamlText]);
+
+  // Expand, highlight, and scroll to a requested matrix row when jumped from YAML or Live DAG Preview
+  useEffect(() => {
+    if (!focusRowName) return;
+    for (const block of blocks) {
+      const idx = block.rows.findIndex((r) => String(r.name ?? '') === focusRowName);
+      if (idx >= 0) {
+        const key = `${block.stageIdx}-${block.jobIdx}-${idx}`;
+        setExpandedRow(key);
+        setHighlightedRow(key);
+        requestAnimationFrame(() => {
+          const tr = document.querySelector(`[data-matrix-row="${CSS.escape(key)}"]`);
+          tr?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+        onFocusedRow?.();
+        const t = setTimeout(() => setHighlightedRow((cur) => (cur === key ? null : cur)), 2200);
+        return () => clearTimeout(t);
+      }
+    }
+  }, [focusRowName, blocks, onFocusedRow]);
 
   // Load template parameter definitions for every unique template referenced by matrix blocks
   useEffect(() => {
@@ -308,7 +333,10 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
                   const extraCols = block.columns.filter((c) => c !== 'name' && !paramNames.has(c));
                   return (
                     <React.Fragment key={rIdx}>
-                      <tr>
+                      <tr
+                        data-matrix-row={rowKey}
+                        className={highlightedRow === rowKey ? 'matrix-row-focused' : undefined}
+                      >
                         {block.columns.map((col) => {
                           if (LIST_COLS.has(col)) {
                             const vals = toStringArray(row[col]);

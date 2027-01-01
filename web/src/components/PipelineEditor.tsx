@@ -23,6 +23,7 @@ import { YamlCodeEditor, type YamlCodeEditorHandle } from './YamlCodeEditor';
 import {
   appendChildBlock,
   blockAtOffset,
+  findMatrixRowAtOffset,
   findMatrixRowRange,
   findYamlBlocks,
   insertYamlSibling,
@@ -80,6 +81,8 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   const [saving, setSaving] = useState(false);
   const [validation, setValidation] = useState<DraftValidationResponse | null>(null);
   const [selectedPreviewJob, setSelectedPreviewJob] = useState<string | null>(null);
+  const [focusMatrixRow, setFocusMatrixRow] = useState<string | null>(null);
+  const pendingJumpModeRef = useRef<'yaml' | 'outline' | 'matrix' | null>(null);
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('pipelines/new-module.yml');
   const [showCommitModal, setShowCommitModal] = useState(false);
@@ -116,12 +119,38 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
         setMode((curr) => (pendingJumpJobRef.current && curr !== 'matrix' ? curr : res.hasMatrix ? 'matrix' : 'yaml'));
         const jumpId = pendingJumpJobRef.current;
         if (jumpId) {
+          const desiredMode = pendingJumpModeRef.current;
           pendingJumpJobRef.current = null;
+          pendingJumpModeRef.current = null;
           setTimeout(() => {
             const blocks = findYamlBlocks(normalized);
             const match = blocks.find(
               (b) => b.kind === 'job' && (String(b.data.job ?? '') === jumpId || b.label === jumpId)
             );
+            const matrixRow = findMatrixRowRange(normalized, jumpId);
+            if (desiredMode === 'matrix' && matrixRow) {
+              setMode('matrix');
+              setFocusMatrixRow(jumpId);
+              return;
+            }
+            if (desiredMode === 'outline' && match) {
+              setMode('outline');
+              setCursorOffset(match.startOffset);
+              requestAnimationFrame(() => {
+                const card = document.querySelector(`[data-block-id="${CSS.escape(match.id)}"]`);
+                card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              });
+              return;
+            }
+            if (desiredMode === 'yaml' && (match || matrixRow)) {
+              const target = match || matrixRow!;
+              setMode('yaml');
+              setCursorOffset(target.startOffset);
+              setTimeout(() => {
+                editorRef.current?.selectAndScroll(target.startOffset, target.endOffset);
+              }, 30);
+              return;
+            }
             if (match) {
               setCursorOffset(match.startOffset);
               requestAnimationFrame(() => {
@@ -134,7 +163,6 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
               });
               return;
             }
-            const matrixRow = findMatrixRowRange(normalized, jumpId);
             if (matrixRow) {
               setMode('yaml');
               setCursorOffset(matrixRow.startOffset);
@@ -379,6 +407,72 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
     () => blockAtOffset(yamlBlocks, cursorOffset),
     [yamlBlocks, cursorOffset]
   );
+  const activeMatrixRow = useMemo(
+    () => findMatrixRowAtOffset(content, cursorOffset),
+    [content, cursorOffset]
+  );
+  const selectedPreviewInCurrent = useMemo(() => {
+    if (!selectedPreviewJob) return { isRegular: false, isMatrix: false };
+    const isRegular = yamlBlocks.some(
+      (b) => b.kind === 'job' && (String(b.data.job ?? '') === selectedPreviewJob || b.label === selectedPreviewJob)
+    );
+    const isMatrix = !isRegular && findMatrixRowRange(content, selectedPreviewJob) !== null;
+    return { isRegular, isMatrix };
+  }, [selectedPreviewJob, yamlBlocks, content]);
+
+  const openJobInMode = async (jobId: string, targetMode: 'yaml' | 'outline' | 'matrix') => {
+    setSelectedPreviewJob(jobId);
+    const match = yamlBlocks.find(
+      (b) => b.kind === 'job' && (String(b.data.job ?? '') === jobId || b.label === jobId)
+    );
+    const matrixRow = !match ? findMatrixRowRange(content, jobId) : null;
+
+    if (match || matrixRow) {
+      setMode(targetMode);
+      if (targetMode === 'matrix') {
+        setFocusMatrixRow(jobId);
+      } else if (targetMode === 'outline' && match) {
+        setCursorOffset(match.startOffset);
+        requestAnimationFrame(() => {
+          const el = document.querySelector(`[data-block-id="${CSS.escape(match.id)}"]`);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+      } else {
+        const range = match || matrixRow!;
+        setCursorOffset(range.startOffset);
+        setTimeout(() => {
+          editorRef.current?.selectAndScroll(range.startOffset, range.endOffset);
+        }, 30);
+      }
+      return;
+    }
+
+    // Search across other pipeline files
+    for (const f of files) {
+      if (f.path === activePath) continue;
+      try {
+        const res = await api.readEditorFile(f.path, pipelineId);
+        const norm = res.content.replace(/\r\n/g, '\n');
+        const found = findYamlBlocks(norm).find(
+          (b) => b.kind === 'job' && (String(b.data.job ?? '') === jobId || b.label === jobId)
+        );
+        const foundMatrix = !found ? findMatrixRowRange(norm, jobId) : null;
+        if (found || foundMatrix) {
+          if (isDirty) {
+            onSaved?.(`Job "${jobId}" is in ${f.path} (save or revert current edits before switching).`);
+            return;
+          }
+          pendingJumpJobRef.current = jobId;
+          pendingJumpModeRef.current = targetMode;
+          setActivePath(f.path);
+          return;
+        }
+      } catch {
+        // ignore unreadable file
+      }
+    }
+    onSaved?.(`Could not locate YAML definition for "${jobId}".`);
+  };
   const availableJobs = validation?.order || [];
   const availableStages = useMemo(
     () => (validation?.stages || []).map((s) => s.id),
@@ -557,6 +651,8 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                 availableLocks={availableLocks}
                 pipelineId={pipelineId}
                 activePath={activePath}
+                focusRowName={focusMatrixRow}
+                onFocusedRow={() => setFocusMatrixRow(null)}
                 onChange={setContent}
               />
             ) : mode === 'outline' ? (
@@ -686,7 +782,24 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
             ) : (
               <>
                 <div className="editor-codelens-bar">
-                  {activeBlock ? (
+                  {activeMatrixRow ? (
+                    <>
+                      <span className="outline-badge kind-matrix">matrix row</span>
+                      <span className="codelens-label" title={activeMatrixRow.name}>
+                        {activeMatrixRow.name} (L{activeMatrixRow.startLine})
+                      </span>
+                      <button
+                        type="button"
+                        className="lens-btn primary"
+                        onClick={() => {
+                          setMode('matrix');
+                          setFocusMatrixRow(activeMatrixRow.name);
+                        }}
+                      >
+                        Edit in Matrix Table
+                      </button>
+                    </>
+                  ) : activeBlock ? (
                     <>
                       <span className={`outline-badge kind-${activeBlock.kind}`}>
                         {activeBlock.kind}
@@ -749,6 +862,10 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                   value={content}
                   onChange={setContent}
                   onCursorChange={setCursorOffset}
+                  onOpenMatrixRow={(jobName) => {
+                    setMode('matrix');
+                    setFocusMatrixRow(jobName);
+                  }}
                 />
               </>
             )}
@@ -789,6 +906,49 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
               <span>Live DAG Preview</span>
               <span className="muted small">Updates automatically as you edit</span>
             </div>
+            {selectedPreviewJob && (
+              <div className="preview-selected-bar">
+                <span className="preview-sel-label" title={selectedPreviewJob}>
+                  Selected: <strong>{selectedPreviewJob}</strong>
+                </span>
+                <div className="preview-sel-actions">
+                  <button
+                    type="button"
+                    className="lens-btn primary"
+                    onClick={() => openJobInMode(selectedPreviewJob, 'yaml')}
+                    title="Jump to YAML line"
+                  >
+                    <Code2 size={12} /> YAML
+                  </button>
+                  <button
+                    type="button"
+                    className="lens-btn"
+                    onClick={() => openJobInMode(selectedPreviewJob, 'outline')}
+                    disabled={selectedPreviewInCurrent.isMatrix}
+                    title={
+                      selectedPreviewInCurrent.isMatrix
+                        ? 'Matrix jobs are edited in YAML or Matrix Table'
+                        : 'Jump to Outline card'
+                    }
+                  >
+                    <ListTree size={12} /> Outline
+                  </button>
+                  <button
+                    type="button"
+                    className="lens-btn accent"
+                    onClick={() => openJobInMode(selectedPreviewJob, 'matrix')}
+                    disabled={selectedPreviewInCurrent.isRegular}
+                    title={
+                      selectedPreviewInCurrent.isRegular
+                        ? 'Regular jobs are edited in YAML or Outline'
+                        : 'Open row in Matrix Table'
+                    }
+                  >
+                    <Table2 size={12} /> Matrix Table
+                  </button>
+                </div>
+              </div>
+            )}
             {validation?.valid && validation.stages && validation.jobs ? (
               <DagGraph
                 stages={validation.stages}
