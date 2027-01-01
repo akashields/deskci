@@ -422,7 +422,13 @@ func (s *Server) handleK8sStatus(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
 		return
 	}
-	writeJSON(w, http.StatusOK, sp.ConfigSummary())
+	summary := sp.ConfigSummary()
+	if counts, err := sp.ReconcileJobs(r.Context()); err == nil {
+		summary["capacity"] = counts
+	} else {
+		summary["capacityError"] = err.Error()
+	}
+	writeJSON(w, http.StatusOK, summary)
 }
 
 // handleDownloadAgentBinary serves the Linux or Windows DeskCI executable so vanilla

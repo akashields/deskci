@@ -214,3 +214,79 @@ func TestDownloadAgentBinariesAndVanillaInitContainer(t *testing.T) {
 func writeTestFile(path, content string) error {
 	return os.WriteFile(path, []byte(content), 0o755)
 }
+
+func TestK8sSpawnerAtomicCapacityExcludesCompletedAndCountsPending(t *testing.T) {
+	var items []map[string]any
+	mockK8s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/jobs"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/jobs"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			// Newly created Job starts pending (active=0, succeeded=0, failed=0)
+			items = append(items, map[string]any{"status": map[string]int{}})
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(body)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockK8s.Close()
+
+	// Seed: 1 active, 1 pending, 5 succeeded, 3 failed -> used capacity MUST be 2 (not 10!)
+	items = append(items, map[string]any{"status": map[string]int{"active": 1}})
+	items = append(items, map[string]any{"status": map[string]int{}})
+	for i := 0; i < 5; i++ {
+		items = append(items, map[string]any{"status": map[string]int{"succeeded": 1}})
+	}
+	for i := 0; i < 3; i++ {
+		items = append(items, map[string]any{"status": map[string]int{"failed": 1}})
+	}
+
+	sp, err := NewK8sSpawner(K8sConfig{
+		Enabled:   true,
+		APIServer: mockK8s.URL,
+		Namespace: "desk-ci",
+		Token:     "tok",
+		BrokerURL: "http://deskci-broker:5060",
+		MaxJobs:   4,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	counts, err := sp.ReconcileJobs(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Active != 1 || counts.Pending != 1 || counts.Succeeded != 5 || counts.Failed != 3 || counts.Used != 2 {
+		t.Fatalf("unexpected counts: %+v", counts)
+	}
+
+	// Fire 8 concurrent SpawnJob calls with 2 slots remaining (max=4, used=2):
+	// strictly 2 MUST succeed and 6 MUST be rejected (never exceeding 4!).
+	results := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func(idx int) {
+			_, _, err := sp.SpawnJob(t.Context(), LeaseRequest{
+				OrchestratorURL: "http://vm:5050",
+				RunID:           "r1",
+				JobID:           "j1",
+				Demands:         []string{"os=linux"},
+			}, "lease-"+string(rune('a'+idx)))
+			results <- err
+		}(i)
+	}
+	okCount, errCount := 0, 0
+	for i := 0; i < 8; i++ {
+		if <-results == nil {
+			okCount++
+		} else {
+			errCount++
+		}
+	}
+	if okCount != 2 || errCount != 6 {
+		t.Fatalf("expected strictly 2 succeeded / 6 rejected, got ok=%d err=%d", okCount, errCount)
+	}
+}

@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -84,7 +86,20 @@ func (c *K8sConfig) normalize() {
 	}
 }
 
+// K8sJobCounts summarizes live Kubernetes Job states for broker capacity accounting.
+type K8sJobCounts struct {
+	Namespace string    `json:"namespace"`
+	Active    int       `json:"activeJobCount"`
+	Pending   int       `json:"pendingJobCount"`
+	Succeeded int       `json:"succeededJobCount"`
+	Failed    int       `json:"failedJobCount"`
+	Used      int       `json:"usedCapacity"` // Active + Pending (excludes Succeeded/Failed)
+	MaxJobs   int       `json:"configuredMaxJobs"`
+	UpdatedAt time.Time `json:"reconciliationTimestamp"`
+}
+
 type K8sSpawner struct {
+	mu     sync.Mutex
 	cfg    K8sConfig
 	client *http.Client
 }
@@ -319,54 +334,84 @@ func (sp *K8sSpawner) BuildJobManifest(req LeaseRequest, leaseID, targetOS strin
 	return jobName, manifest, nil
 }
 
-func (sp *K8sSpawner) activeJobCount(ctx context.Context) (int, error) {
+// ReconcileJobs queries live Kubernetes Job status and classifies active, pending,
+// succeeded, and failed Jobs. Completed Jobs (succeeded/failed) never consume capacity.
+func (sp *K8sSpawner) ReconcileJobs(ctx context.Context) (K8sJobCounts, error) {
 	url := fmt.Sprintf("%s/apis/batch/v1/namespaces/%s/jobs?labelSelector=app.kubernetes.io/managed-by=deskci-broker",
 		sp.cfg.APIServer, sp.cfg.Namespace)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return 0, err
+		return K8sJobCounts{}, err
 	}
 	if sp.cfg.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+sp.cfg.Token)
 	}
 	resp, err := sp.client.Do(req)
 	if err != nil {
-		return 0, err
+		return K8sJobCounts{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(resp.Body)
-		return 0, fmt.Errorf("list k8s jobs HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return K8sJobCounts{}, fmt.Errorf("list k8s jobs HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var list struct {
 		Items []struct {
+			Metadata struct {
+				DeletionTimestamp *string `json:"deletionTimestamp,omitempty"`
+			} `json:"metadata"`
 			Status struct {
-				Active int `json:"active"`
+				Active    int `json:"active"`
+				Succeeded int `json:"succeeded"`
+				Failed    int `json:"failed"`
 			} `json:"status"`
 		} `json:"items"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		return 0, err
+		return K8sJobCounts{}, err
 	}
-	active := 0
+	counts := K8sJobCounts{
+		Namespace: sp.cfg.Namespace,
+		MaxJobs:   sp.cfg.MaxJobs,
+		UpdatedAt: time.Now().UTC(),
+	}
 	for _, it := range list.Items {
-		if it.Status.Active > 0 {
-			active++
+		// Skip jobs that are terminating / being deleted
+		if it.Metadata.DeletionTimestamp != nil && *it.Metadata.DeletionTimestamp != "" {
+			continue
+		}
+		switch {
+		case it.Status.Active > 0:
+			counts.Active++
+		case it.Status.Succeeded > 0:
+			counts.Succeeded++
+		case it.Status.Failed > 0:
+			counts.Failed++
+		default:
+			counts.Pending++
 		}
 	}
-	return active, nil
+	counts.Used = counts.Active + counts.Pending
+	log.Printf("[broker] k8s reconcile ns=%s activeJobCount=%d pendingJobCount=%d succeededJobCount=%d failedJobCount=%d usedCapacity=%d configuredMaxJobs=%d",
+		counts.Namespace, counts.Active, counts.Pending, counts.Succeeded, counts.Failed, counts.Used, counts.MaxJobs)
+	return counts, nil
 }
 
-// SpawnJob creates an ephemeral Kubernetes Job that runs deskci agent inside a stock .NET SDK image.
+// SpawnJob atomically checks live Kubernetes capacity (active + pending, excluding completed Jobs)
+// and creates an ephemeral Kubernetes Job that runs deskci agent inside a stock .NET SDK image.
 func (sp *K8sSpawner) SpawnJob(ctx context.Context, req LeaseRequest, leaseID string) (string, string, error) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+
 	targetOS := TargetOSFromDemands(req.Demands)
 	if sp.cfg.MaxJobs > 0 {
-		active, err := sp.activeJobCount(ctx)
+		counts, err := sp.ReconcileJobs(ctx)
 		if err != nil {
 			return "", targetOS, err
 		}
-		if active >= sp.cfg.MaxJobs {
-			return "", targetOS, fmt.Errorf("k8s job limit reached (%d/%d active)", active, sp.cfg.MaxJobs)
+		if counts.Used >= sp.cfg.MaxJobs {
+			return "", targetOS, fmt.Errorf("k8s job limit reached (%d/%d capacity: active=%d pending=%d succeeded=%d failed=%d)",
+				counts.Used, sp.cfg.MaxJobs, counts.Active, counts.Pending, counts.Succeeded, counts.Failed)
 		}
 	}
 	jobName, manifest, err := sp.BuildJobManifest(req, leaseID, targetOS)
