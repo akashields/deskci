@@ -79,6 +79,18 @@ func ExecuteJob(ctx context.Context, job protocol.JobAssignment, pathMaps []Path
 		if !filepath.IsAbs(artDir) || len(pathMaps) == 0 {
 			artDir = filepath.Join(wsDir, "artifacts")
 		}
+		// Inside ephemeral synced workspaces ONLY, rewrite Azure Artifacts URLs in
+		// package-lock.json / .npmrc to route through the run-scoped npm proxy (no PAT in container).
+		if proxyURL := strings.TrimSpace(job.Variables["DESKCI_NPM_PROXY_URL"]); proxyURL != "" {
+			regURL := strings.TrimSpace(job.Variables["DESKCI_AZURE_NPM_REGISTRY"])
+			if regURL == "" {
+				regURL = "https://pkgs.dev.azure.com/TriZettoT3/QNXT/_packaging/QNXT/npm/registry/"
+			}
+			rewriteCount := rewriteEphemeralNpmFiles(syncedDir, regURL, proxyURL)
+			if rewriteCount > 0 {
+				log.Printf("[runner] rewrote %d ephemeral npm file(s) to use run npm proxy (runId=%s jobId=%s)", rewriteCount, job.RunID, job.JobID)
+			}
+		}
 	}
 
 	vars := make(map[string]string, len(job.Variables)+4)
@@ -1644,4 +1656,44 @@ func firstLine(s string) string {
 		return s[:idx] + " ..."
 	}
 	return s
+}
+
+// rewriteEphemeralNpmFiles rewrites Azure Artifacts registry URLs in package-lock.json
+// and .npmrc files inside an ephemeral synced workspace to point at the run's credentialed
+// npm proxy URL so `npm ci` / `npm install` work without exposing a PAT to the container.
+func rewriteEphemeralNpmFiles(rootDir, upstreamRegistryURL, proxyURL string) int {
+	up := strings.TrimRight(strings.TrimSpace(upstreamRegistryURL), "/")
+	pr := strings.TrimRight(strings.TrimSpace(proxyURL), "/")
+	if up == "" || pr == "" {
+		return 0
+	}
+	count := 0
+	_ = filepath.WalkDir(rootDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		base := strings.ToLower(filepath.Base(p))
+		if base != "package-lock.json" && base != ".npmrc" {
+			return nil
+		}
+		b, rErr := os.ReadFile(p)
+		if rErr != nil {
+			return nil
+		}
+		orig := string(b)
+		updated := strings.ReplaceAll(orig, up+"/", pr+"/")
+		updated = strings.ReplaceAll(updated, up, pr)
+		if base == ".npmrc" {
+			// Strip always-auth / _authToken lines pointing at the old registry inside the ephemeral copy
+			updated = strings.ReplaceAll(updated, "always-auth=true", "always-auth=false")
+		}
+		if updated != orig {
+			_ = os.Chmod(p, 0o644)
+			if wErr := os.WriteFile(p, []byte(updated), 0o644); wErr == nil {
+				count++
+			}
+		}
+		return nil
+	})
+	return count
 }

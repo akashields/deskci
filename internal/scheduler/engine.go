@@ -1906,6 +1906,28 @@ func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[
 	}
 	vars["DeskCI.JobId"] = spec.ID
 	vars["DeskCI.StageId"] = spec.StageID
+	if orchURL := routableOrchestratorURL(e.serverURL); orchURL != "" {
+		nugetURL := orchURL + "/api/runs/" + ar.record.ID + "/nuget/v3/index.json"
+		vars["DESKCI_NUGET_FEED_URL"] = nugetURL
+		vars["DeskCI.NuGetFeedUrl"] = nugetURL
+
+		npmPAT, _ := e.store.GetSetting("npm_pat")
+		if strings.TrimSpace(npmPAT) == "" {
+			npmPAT = os.Getenv("DESKCI_AZURE_NPM_PAT")
+		}
+		if strings.TrimSpace(npmPAT) != "" {
+			npmProxyURL := orchURL + "/api/runs/" + ar.record.ID + "/npm/"
+			vars["DESKCI_NPM_PROXY_URL"] = npmProxyURL
+			vars["DeskCI.NpmProxyUrl"] = npmProxyURL
+			regURL, _ := e.store.GetSetting("npm_registry_url")
+			if strings.TrimSpace(regURL) == "" {
+				regURL = os.Getenv("DESKCI_AZURE_NPM_REGISTRY")
+			}
+			if strings.TrimSpace(regURL) != "" {
+				vars["DESKCI_AZURE_NPM_REGISTRY"] = regURL
+			}
+		}
+	}
 	if e.hasRemoteAgentLocked() {
 		vars["DESKCI_HAS_REMOTE_AGENTS"] = "true"
 	}

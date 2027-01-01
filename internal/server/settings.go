@@ -45,8 +45,10 @@ var editableSettingKeys = map[string]string{
 	"dockerExe":     "docker_exe",
 	"helmExe":       "helm_exe",
 	"kubectlExe":    "kubectl_exe",
-	"brokerUrl":     "broker_url",
-	"brokerToken":   "broker_token",
+	"brokerUrl":      "broker_url",
+	"brokerToken":    "broker_token",
+	"npmRegistryUrl": "npm_registry_url",
+	"npmPat":         "npm_pat",
 }
 
 func (s *Server) registerSettingsRoutes() {
@@ -81,6 +83,7 @@ func (s *Server) buildSettingItems() []SettingItem {
 	const vsToolsGroup = "Visual Studio & MSBuild Tools"
 	const toolsGroup = "Containers & Kubernetes Tools"
 	const poolGroup = "Shared Worker Pool (Broker)"
+	const npmGroup = "Azure Artifacts npm Proxy"
 	const runtimeGroup = "Server & Runtime"
 
 	getToolSetting := func(dbKey, envVar string) string {
@@ -261,6 +264,35 @@ func (s *Server) buildSettingItems() []SettingItem {
 			Placeholder: "Shared secret matching broker --token",
 		},
 		{
+			Key:         "npmRegistryUrl",
+			Label:       "Azure Artifacts npm Registry URL",
+			Description: "Upstream npm registry URL proxied at /api/runs/{runId}/npm/ for Linux/Windows containers.",
+			Group:       npmGroup,
+			Type:        "string",
+			Value:       getToolSetting("npm_registry_url", "DESKCI_AZURE_NPM_REGISTRY"),
+			Editable:    true,
+			Source:      s.settingSource("npmRegistryUrl"),
+			EnvVar:      "DESKCI_AZURE_NPM_REGISTRY",
+			Placeholder: DefaultAzureNpmRegistry,
+		},
+		{
+			Key:         "npmPat",
+			Label:       "Azure Artifacts npm PAT",
+			Description: "Read-only Packaging PAT kept strictly on the orchestrator (never sent to containers or logged). Displayed masked.",
+			Group:       npmGroup,
+			Type:        "string",
+			Value:       func() string {
+				if getToolSetting("npm_pat", "DESKCI_AZURE_NPM_PAT") != "" {
+					return "••••••••"
+				}
+				return ""
+			}(),
+			Editable:    true,
+			Source:      s.settingSource("npmPat"),
+			EnvVar:      "DESKCI_AZURE_NPM_PAT",
+			Placeholder: "Azure DevOps PAT (Packaging: Read)",
+		},
+		{
 			Key:             "dataDir",
 			Label:           "Runtime Data Folder",
 			Description:     "SQLite database (run history, build revisions, saved settings), job logs, and uploaded artifacts. Set at startup only.",
@@ -343,6 +375,10 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("setting %q is read-only or unknown", k))
 			return
 		}
+	}
+	// Never overwrite the saved PAT with the masked display placeholder.
+	if body.Values["npmPat"] == "••••••••" {
+		delete(body.Values, "npmPat")
 	}
 
 	pRoot := strings.TrimSpace(body.Values["pipelinesRoot"])

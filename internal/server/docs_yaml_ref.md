@@ -744,6 +744,44 @@ When no idle shared pool worker is available, `deskci broker` can spawn **epheme
   - **Ephemeral agents** (`--max-jobs 1`, used by broker-leased workers and Kubernetes Job pods) register with `ephemeral: true`, appear live during their job, exit `0` when done, and are **automatically deleted** from SQLite and the UI (`agent_removed`) on disconnect.
 - **Stop Server:** Click **Stop Server** in **Settings** (`POST /api/system/shutdown`) to shut down gracefully from the UI.
 
+### Build-Scoped NuGet V3 Artifact Feed (`v0.5.0+`)
+Every run exposes a minimal **NuGet V3 flat-container feed** backed by the canonical per-run artifact store (`<dataDir>/artifacts/<runId>/nupkg/`) — so downstream Linux/Windows container jobs can `dotnet restore` only the packages they need over HTTP instead of copying the entire package directory:
+
+- **Endpoints:**
+  - `GET /api/runs/{id}/nuget/v3/index.json` — Service index (`PackageBaseAddress/3.0.0`).
+  - `GET /api/runs/{id}/nuget/v3/flatcontainer/{pkgid}/index.json` — Available versions (case-insensitive).
+  - `GET /api/runs/{id}/nuget/v3/flatcontainer/{pkgid}/{version}/{file}` — Immutable `.nupkg` bytes (`Cache-Control: immutable`).
+  - `GET /api/runs/{id}/nuget/stats` — Feed metrics (`packagesCount`, `requests`, `bytesServed`, `hits`, `misses`).
+- **Immutability & lifecycle:**
+  - `PUT /api/runs/{id}/artifacts/nupkg/{file}` extracts `<id>` and `<version>` from the `.nuspec`, computes SHA-256, rejects conflicting digests (`409 Conflict`), and accepts byte-identical re-uploads (`200 OK`).
+  - Feed becomes read-only once the run finishes (`409` on further `PUT`s), and is isolated per run.
+  - Existing `publish: name=nupkg` and `download: name=nupkg` continue working side-by-side.
+- **Injected run variables:** `DESKCI_NUGET_FEED_URL` / `$(DeskCI.NuGetFeedUrl)` = `http(s)://<orchestrator>/api/runs/<runId>/nuget/v3/index.json`.
+
+```xml
+<!-- Example run-scoped NuGet.config -->
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="deskci-run" value="%DESKCI_NUGET_FEED_URL%" />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+</configuration>
+```
+
+### Azure Artifacts npm Proxy (`v0.5.0+`)
+For Linux/Windows container builds consuming private Azure Artifacts npm packages without putting a PAT in YAML, source trees, `package-lock.json`, or containers:
+
+- **Configure on the orchestrator** (Settings → **Azure Artifacts npm Proxy**, or env vars):
+  - `DESKCI_AZURE_NPM_REGISTRY` (default: `https://pkgs.dev.azure.com/TriZettoT3/QNXT/_packaging/QNXT/npm/registry/`)
+  - `DESKCI_AZURE_NPM_PAT` (masked in Settings API/UI and never logged or sent to containers)
+- **Run-scoped proxy endpoint:** `GET /api/runs/{id}/npm/{rest...}` (active runs only — returns `410 Gone` once finished).
+  - Injects `Authorization: Basic` server-side only.
+  - Rewrites `dist.tarball` URLs in metadata responses so scoped packages and tarballs always route back through the proxy.
+  - Caches immutable `.tgz` tarballs under `<dataDir>/cache/npm/` and metadata in memory for `60s`.
+- **Injected run variables:** `DESKCI_NPM_PROXY_URL` / `$(DeskCI.NpmProxyUrl)` and `DESKCI_AZURE_NPM_REGISTRY` (never the PAT).
+- **Ephemeral `package-lock.json` / `.npmrc` rewriting:** Inside remote `sources: sync` temp workspaces only, Azure Artifacts URLs in `package-lock.json` and `.npmrc` are rewritten to `DESKCI_NPM_PROXY_URL` (never modifying your local repository).
+
 ---
 
 ## 13. Startup Configuration File (`deskci.config.yml`) & Multiple Windows Services

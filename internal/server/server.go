@@ -31,6 +31,8 @@ type Server struct {
 	store  *store.Store
 	engine *scheduler.Engine
 	git    *gitrepo.Manager
+	nuget  *nugetFeedManager
+	npm    *npmProxyManager
 	mux    *http.ServeMux
 }
 
@@ -68,6 +70,8 @@ func New(st *store.Store, eng *scheduler.Engine) *Server {
 		store:  st,
 		engine: eng,
 		git:    gitMgr,
+		nuget:  newNugetFeedManager(),
+		npm:    newNpmProxyManager(),
 		mux:    http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -96,6 +100,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/runs/{id}/artifacts", s.handleListArtifacts)
 	s.mux.HandleFunc("PUT /api/runs/{id}/artifacts/{name}/{filepath...}", s.handlePutArtifact)
 	s.mux.HandleFunc("GET /api/runs/{id}/artifacts/{name}/{filepath...}", s.handleGetArtifact)
+
+	// Run-scoped NuGet V3 flat-container feed
+	s.mux.HandleFunc("GET /api/runs/{id}/nuget/v3/index.json", s.handleNugetIndex)
+	s.mux.HandleFunc("GET /api/runs/{id}/nuget/v3/flatcontainer/{pkgid}/index.json", s.handleNugetFlatVersions)
+	s.mux.HandleFunc("GET /api/runs/{id}/nuget/v3/flatcontainer/{pkgid}/{version}/{file}", s.handleNugetFlatPackage)
+	s.mux.HandleFunc("GET /api/runs/{id}/nuget/stats", s.handleNugetStats)
+
+	// Run-scoped Azure Artifacts npm proxy (credentials stay strictly server-side)
+	s.mux.HandleFunc("GET /api/runs/{id}/npm/{rest...}", s.handleNpmProxy)
 
 	s.mux.HandleFunc("GET /api/agents", s.handleListAgents)
 	s.mux.HandleFunc("DELETE /api/agents/{id}", s.handleDeleteAgent)
@@ -281,6 +294,7 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.nuget.remove(id)
 	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
@@ -556,8 +570,15 @@ func (s *Server) handlePutArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid artifact path")
 		return
 	}
-	if _, err := s.store.GetRun(runID); err != nil {
+	rec, err := s.store.GetRun(runID)
+	if err != nil {
 		writeError(w, http.StatusNotFound, "run not found")
+		return
+	}
+	// Run-scoped NuGet feed is read-only once the run reaches a terminal state.
+	isNupkg := name == "nupkg" && strings.HasSuffix(strings.ToLower(relPath), ".nupkg")
+	if isNupkg && (rec.Status == "succeeded" || rec.Status == "failed" || rec.Status == "cancelled") {
+		writeError(w, http.StatusConflict, "run NuGet feed is read-only after run completion")
 		return
 	}
 	// Always store into the canonical per-run artifact store so earlier packages
@@ -567,7 +588,13 @@ func (s *Server) handlePutArtifact(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	f, err := os.Create(fullPath)
+	// For .nupkg uploads, stage to a temp file first so we can verify SHA-256 immutability
+	// before replacing any existing file on disk.
+	writePath := fullPath
+	if isNupkg {
+		writePath = fullPath + ".tmp"
+	}
+	f, err := os.Create(writePath)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -575,12 +602,42 @@ func (s *Server) handlePutArtifact(w http.ResponseWriter, r *http.Request) {
 	n, copyErr := io.Copy(f, r.Body)
 	closeErr := f.Close()
 	if copyErr != nil {
+		if isNupkg {
+			_ = os.Remove(writePath)
+		}
 		writeError(w, http.StatusInternalServerError, copyErr.Error())
 		return
 	}
 	if closeErr != nil {
+		if isNupkg {
+			_ = os.Remove(writePath)
+		}
 		writeError(w, http.StatusInternalServerError, closeErr.Error())
 		return
+	}
+	if isNupkg {
+		feed, fErr := s.ensureNugetFeedLoaded(runID)
+		if fErr == nil {
+			entry, _, idxErr := feed.indexFile(writePath, "")
+			if idxErr != nil && strings.Contains(idxErr.Error(), "different digest") {
+				_ = os.Remove(writePath)
+				writeError(w, http.StatusConflict, idxErr.Error())
+				return
+			}
+			_ = os.Rename(writePath, fullPath)
+			if idxErr == nil {
+				feed.mu.Lock()
+				idKey := strings.ToLower(entry.ID)
+				verKey := strings.ToLower(entry.Version)
+				if cur, ok := feed.packages[idKey][verKey]; ok {
+					cur.FilePath = fullPath
+					feed.packages[idKey][verKey] = cur
+				}
+				feed.mu.Unlock()
+			}
+		} else {
+			_ = os.Rename(writePath, fullPath)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"name": name, "path": filepath.ToSlash(relPath), "bytes": n})
 }
