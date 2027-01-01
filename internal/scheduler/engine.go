@@ -1988,21 +1988,15 @@ func (e *Engine) buildJobVariablesLocked(ar *activeRun, spec *pipeline.Job) map[
 			vars["DESKCI_NUGET_FEEDS"] = string(fb)
 		}
 
-		npmPAT, _ := e.store.GetSetting("npm_pat")
-		if strings.TrimSpace(npmPAT) == "" {
-			npmPAT = os.Getenv("DESKCI_AZURE_NPM_PAT")
+		npmProxyURL := orchURL + "/api/runs/" + ar.record.ID + "/npm/"
+		vars["DESKCI_NPM_PROXY_URL"] = npmProxyURL
+		vars["DeskCI.NpmProxyUrl"] = npmProxyURL
+		regURL, _ := e.store.GetSetting("npm_registry_url")
+		if strings.TrimSpace(regURL) == "" {
+			regURL = os.Getenv("DESKCI_AZURE_NPM_REGISTRY")
 		}
-		if strings.TrimSpace(npmPAT) != "" {
-			npmProxyURL := orchURL + "/api/runs/" + ar.record.ID + "/npm/"
-			vars["DESKCI_NPM_PROXY_URL"] = npmProxyURL
-			vars["DeskCI.NpmProxyUrl"] = npmProxyURL
-			regURL, _ := e.store.GetSetting("npm_registry_url")
-			if strings.TrimSpace(regURL) == "" {
-				regURL = os.Getenv("DESKCI_AZURE_NPM_REGISTRY")
-			}
-			if strings.TrimSpace(regURL) != "" {
-				vars["DESKCI_AZURE_NPM_REGISTRY"] = regURL
-			}
+		if strings.TrimSpace(regURL) != "" {
+			vars["DESKCI_AZURE_NPM_REGISTRY"] = regURL
 		}
 	}
 	if e.hasRemoteAgentLocked() {

@@ -177,9 +177,90 @@ description: Audit the .deskci pipelines directory for stray or unreferenced fil
 	},
 }
 
+// buildWorkspaceJSON generates a dynamic deskci.code-workspace tailored to the
+// running orchestrator's actual pipelines root and registered pipeline directories
+// (zero hardcoded drive letters or paths).
+func (s *Server) buildWorkspaceJSON(targetRoot string) []byte {
+	type wsFolder struct {
+		Name string `json:"name"`
+		Path string `json:"path"`
+	}
+	folders := []wsFolder{
+		{Name: "DeskCI Config & AI Instructions", Path: "."},
+	}
+	seen := map[string]bool{
+		strings.ToLower(filepath.Clean(targetRoot)): true,
+	}
+	addDir := func(name, dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		abs, err := filepath.Abs(dir)
+		if err != nil {
+			abs = dir
+		}
+		key := strings.ToLower(filepath.Clean(abs))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		folders = append(folders, wsFolder{Name: name, Path: filepath.ToSlash(abs)})
+	}
+
+	if pRoot := strings.TrimSpace(s.engine.PipelinesStorageRoot()); pRoot != "" {
+		addDir("DeskCI Pipelines Root", pRoot)
+	}
+	if recs, err := s.store.ListPipelineRecords(); err == nil {
+		for _, rec := range recs {
+			addDir(rec.Name+" (Pipelines)", rec.PipelinesDir)
+			addDir(rec.Name+" (Source)", rec.WorkspaceDir)
+		}
+	}
+
+	ws := map[string]any{
+		"folders": folders,
+		"settings": map[string]any{
+			"files.exclude": map[string]bool{
+				"**/logs":      true,
+				"**/artifacts": true,
+				"**/*.db":      true,
+				"**/*.db-shm":  true,
+				"**/*.db-wal":  true,
+			},
+			"yaml.schemas": map[string][]string{
+				"http://127.0.0.1:5050/api/schema": {
+					"**/deskci.yml",
+					"**/deskci.yaml",
+					"**/pipelines/**/*.yml",
+					"**/pipelines/**/*.yaml",
+					"**/templates/**/*.yml",
+					"**/templates/**/*.yaml",
+				},
+			},
+			"github.copilot.chat.codeGeneration.useInstructionFiles": true,
+			"editor.tabSize":      2,
+			"editor.insertSpaces": true,
+		},
+		"extensions": map[string][]string{
+			"recommendations": {
+				"redhat.vscode-yaml",
+				"github.copilot",
+				"github.copilot-chat",
+				"ms-dotnettools.csdevkit",
+				"ms-azuretools.vscode-docker",
+				"ms-vscode.powershell",
+			},
+		},
+	}
+	b, _ := json.MarshalIndent(ws, "", "  ")
+	return append(b, '\n')
+}
+
 // handleInitAIWorkspace scaffolds lean, progressive-disclosure AI instructions
-// (.github/, CLAUDE.md) into the orchestrator's Git/pipelines root so users can
-// open that folder in VS Code with Copilot, Claude Code, or Antigravity.
+// (.github/, CLAUDE.md, .agents/, deskci.code-workspace) into the orchestrator's
+// Git/pipelines root so users can open that folder in VS Code with Copilot,
+// Claude Code, or Antigravity.
 func (s *Server) handleInitAIWorkspace(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TargetDir string `json:"targetDir"`
@@ -214,7 +295,11 @@ func (s *Server) handleInitAIWorkspace(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if err := os.WriteFile(full, []byte(tf.Content), 0o644); err != nil {
+		content := []byte(tf.Content)
+		if tf.RelPath == "deskci.code-workspace" {
+			content = s.buildWorkspaceJSON(targetRoot)
+		}
+		if err := os.WriteFile(full, content, 0o644); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}

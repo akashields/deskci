@@ -19,6 +19,25 @@
       "description": "Directory for local build artifacts (e.g. 'artifacts/nupkg').",
       "default": "artifacts"
     },
+    "nugetFeeds": {
+      "type": "array",
+      "description": "Persistent read-only static NuGet V3 feeds served from local directories (relative paths resolve from workspaceDir).",
+      "items": {
+        "type": "object",
+        "required": ["name", "path"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Feed identifier used in /api/nuget/feeds/<name>/v3/index.json and generated NuGet.config."
+          },
+          "path": {
+            "type": "string",
+            "description": "Directory containing .nupkg files (relative to workspaceDir or absolute)."
+          }
+        }
+      }
+    },
     "parameters": {
       "type": "array",
       "description": "Typed run-time parameters configurable in the UI or via --param.",
