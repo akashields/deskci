@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   Search,
   Cpu,
+  Pencil,
 } from 'lucide-react';
 import type { JobRunRecord, StageInfo } from '../types';
 import { formatDuration } from '../api';
@@ -19,6 +20,7 @@ interface DagGraphProps {
   jobs: JobRunRecord[];
   selectedJobId: string | null;
   onSelectJob: (jobId: string) => void;
+  onEditJob?: (jobId: string) => void;
 }
 
 const NODE_W = 244;
@@ -55,6 +57,7 @@ export const DagGraph: React.FC<DagGraphProps> = ({
   jobs,
   selectedJobId,
   onSelectJob,
+  onEditJob,
 }) => {
   const [filter, setFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
@@ -306,7 +309,23 @@ export const DagGraph: React.FC<DagGraphProps> = ({
                     <StatusIcon status={j.status} size={15} />
                     <span title={j.displayName}>{j.displayName}</span>
                   </div>
-                  <span className="job-duration">{formatDuration(j.startedAt, j.finishedAt)}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span className="job-duration">{formatDuration(j.startedAt, j.finishedAt)}</span>
+                    {onEditJob && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title={`Edit ${j.jobId} in Editor`}
+                        style={{ padding: 2, opacity: 0.8 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditJob(j.jobId);
+                        }}
+                      >
+                        <Pencil size={11} />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="job-node-meta">
                   {j.agentName ? (

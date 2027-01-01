@@ -35,6 +35,8 @@ import {
 interface PipelineEditorProps {
   pipelineId?: string;
   activePipeline?: PipelineRecord | null;
+  initialJumpJobId?: string | null;
+  onConsumedJumpJob?: () => void;
   onEditPipeline?: () => void;
   onSaved?: (msg: string) => void;
 }
@@ -42,6 +44,8 @@ interface PipelineEditorProps {
 export const PipelineEditor: React.FC<PipelineEditorProps> = ({
   pipelineId,
   activePipeline,
+  initialJumpJobId,
+  onConsumedJumpJob,
   onEditPipeline,
   onSaved,
 }) => {
@@ -321,6 +325,12 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!initialJumpJobId || files.length === 0 || !activePath) return;
+    handleSelectPreviewJob(initialJumpJobId);
+    onConsumedJumpJob?.();
+  }, [initialJumpJobId, files.length, activePath]);
+
   const selectBlockRange = (b: YamlBlock) => {
     setCursorOffset(b.startOffset);
     editorRef.current?.selectAndScroll(b.startOffset, b.endOffset);
@@ -545,6 +555,8 @@ export const PipelineEditor: React.FC<PipelineEditorProps> = ({
                 yamlText={content}
                 availableJobs={availableJobs}
                 availableLocks={availableLocks}
+                pipelineId={pipelineId}
+                activePath={activePath}
                 onChange={setContent}
               />
             ) : mode === 'outline' ? (

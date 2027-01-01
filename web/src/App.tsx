@@ -47,6 +47,7 @@ import { SplitResizer, usePersistedWidth } from './components/SplitResizer';
 
 export default function App() {
   const [nav, setNav] = useState<'runs' | 'editor' | 'history' | 'agents' | 'docs' | 'settings'>('runs');
+  const [pendingEditJobId, setPendingEditJobId] = useState<string | null>(null);
   const [subTab, setSubTab] = useState<'dag' | 'gantt' | 'artifacts'>('dag');
   const [connected, setConnected] = useState(false);
 
@@ -494,6 +495,8 @@ export default function App() {
           <PipelineEditor
             pipelineId={activePipelineId || undefined}
             activePipeline={activePipeline}
+            initialJumpJobId={pendingEditJobId}
+            onConsumedJumpJob={() => setPendingEditJobId(null)}
             onEditPipeline={activePipeline ? () => setPipelineModalMode('edit') : undefined}
             onSaved={(msg) => {
               notify(msg);
@@ -675,6 +678,10 @@ export default function App() {
                         jobs={runDetail.jobs || []}
                         selectedJobId={selectedJobId}
                         onSelectJob={setSelectedJobId}
+                        onEditJob={(jobId) => {
+                          setPendingEditJobId(jobId);
+                          setNav('editor');
+                        }}
                       />
                     )}
                     {subTab === 'gantt' && (

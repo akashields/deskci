@@ -1,12 +1,66 @@
-import React, { useMemo, useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { parseDocument, isMap, isSeq, YAMLMap, YAMLSeq } from 'yaml';
+import { api } from '../api';
 
 interface MatrixEditorProps {
   yamlText: string;
   availableJobs: string[];
   availableLocks: string[];
+  pipelineId?: string;
+  activePath?: string;
   onChange: (nextYaml: string) => void;
+}
+
+interface TemplateParamSpec {
+  name: string;
+  displayName?: string;
+  type: string; // string | boolean | number | object | sequence
+  default?: unknown;
+  values?: string[];
+}
+
+const DEMAND_PRESETS = ['os=windows', 'os=linux', 'tag=container', 'tag=k8s', 'tag=vs2022', 'tag=dotnet'];
+
+function resolveRelativePath(baseFile: string | undefined, target: string): string {
+  const cleanTarget = target.replace(/\\/g, '/').trim();
+  if (!baseFile || !cleanTarget) return cleanTarget;
+  if (cleanTarget.startsWith('/')) return cleanTarget.slice(1);
+  const baseParts = baseFile.replace(/\\/g, '/').split('/');
+  baseParts.pop(); // remove filename
+  for (const part of cleanTarget.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') baseParts.pop();
+    else baseParts.push(part);
+  }
+  return baseParts.join('/');
+}
+
+function parseTemplateParams(yamlContent: string): TemplateParamSpec[] {
+  try {
+    const doc = parseDocument(yamlContent);
+    const root = doc.contents;
+    if (!isMap(root)) return [];
+    const params = root.get('parameters', true);
+    if (!isSeq(params)) return [];
+    const out: TemplateParamSpec[] = [];
+    params.items.forEach((item) => {
+      if (!isMap(item)) return;
+      const obj = item.toJSON() as Record<string, unknown>;
+      const name = String(obj.name || '').trim();
+      if (!name) return;
+      out.push({
+        name,
+        displayName: obj.displayName ? String(obj.displayName) : undefined,
+        type: obj.type ? String(obj.type).toLowerCase() : 'string',
+        default: obj.default,
+        values: Array.isArray(obj.values) ? obj.values.map(String) : undefined,
+      });
+    });
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 interface MatrixBlock {
@@ -30,9 +84,13 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
   yamlText,
   availableJobs,
   availableLocks,
+  pipelineId,
+  activePath,
   onChange,
 }) => {
   const [newColName, setNewColName] = useState('');
+  const [expandedRow, setExpandedRow] = useState<string | null>(null);
+  const [templateParams, setTemplateParams] = useState<Record<string, TemplateParamSpec[]>>({});
 
   const { blocks, parseError } = useMemo(() => {
     try {
@@ -95,6 +153,27 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
       };
     }
   }, [yamlText]);
+
+  // Load template parameter definitions for every unique template referenced by matrix blocks
+  useEffect(() => {
+    const uniqueTemplates = Array.from(new Set(blocks.map((b) => b.templateName).filter(Boolean)));
+    uniqueTemplates.forEach((tpl) => {
+      const resolved = resolveRelativePath(activePath, tpl);
+      if (!resolved || templateParams[tpl]) return;
+      api
+        .readEditorFile(resolved, pipelineId)
+        .then((res) => {
+          setTemplateParams((prev) => ({
+            ...prev,
+            [tpl]: parseTemplateParams(res.content),
+          }));
+        })
+        .catch(() => {
+          // Template might be outside editor scope or missing — still allow guided row editor
+          setTemplateParams((prev) => ({ ...prev, [tpl]: [] }));
+        });
+    });
+  }, [blocks, activePath, pipelineId]);
 
   const mutateMatrix = (
     block: MatrixBlock,
@@ -217,104 +296,226 @@ export const MatrixEditor: React.FC<MatrixEditorProps> = ({
                   {block.columns.map((col) => (
                     <th key={col}>{col}</th>
                   ))}
-                  <th style={{ width: 40 }} />
+                  <th style={{ width: 68 }} />
                 </tr>
               </thead>
               <tbody>
-                {block.rows.map((row, rIdx) => (
-                  <tr key={rIdx}>
-                    {block.columns.map((col) => {
-                      if (LIST_COLS.has(col)) {
-                        const vals = toStringArray(row[col]);
-                        const options =
-                          col === 'dependsOn'
-                            ? availableJobs.filter((j) => j !== String(row.name || '') && !vals.includes(j))
-                            : col === 'locks'
-                              ? availableLocks.filter((l) => !vals.includes(l))
-                              : [];
-                        return (
-                          <td key={col}>
-                            <div className="chip-cell">
-                              {vals.map((v) => (
-                                <span key={v} className={`meta-chip ${col === 'locks' ? 'lock' : ''}`}>
-                                  {v}
-                                  <button
-                                    type="button"
-                                    className="chip-x"
-                                    onClick={() =>
-                                      updateCell(
-                                        block,
-                                        rIdx,
-                                        col,
-                                        vals.filter((x) => x !== v)
-                                      )
-                                    }
-                                  >
-                                    <X size={10} />
-                                  </button>
-                                </span>
-                              ))}
-                              {options.length > 0 ? (
-                                <select
-                                  className="chip-select"
-                                  value=""
-                                  onChange={(e) => {
-                                    if (e.target.value) {
-                                      updateCell(block, rIdx, col, [...vals, e.target.value]);
-                                    }
-                                  }}
-                                >
-                                  <option value="">+ add</option>
-                                  {options.map((opt) => (
-                                    <option key={opt} value={opt}>
-                                      {opt}
-                                    </option>
+                {block.rows.map((row, rIdx) => {
+                  const rowKey = `${block.stageIdx}-${block.jobIdx}-${rIdx}`;
+                  const isExpanded = expandedRow === rowKey;
+                  const tplParams = templateParams[block.templateName] || [];
+                  const paramNames = new Set(tplParams.map((p) => p.name));
+                  const extraCols = block.columns.filter((c) => c !== 'name' && !paramNames.has(c));
+                  return (
+                    <React.Fragment key={rIdx}>
+                      <tr>
+                        {block.columns.map((col) => {
+                          if (LIST_COLS.has(col)) {
+                            const vals = toStringArray(row[col]);
+                            const options =
+                              col === 'dependsOn'
+                                ? availableJobs.filter((j) => j !== String(row.name || '') && !vals.includes(j))
+                                : col === 'locks'
+                                  ? availableLocks.filter((l) => !vals.includes(l))
+                                  : [];
+                            return (
+                              <td key={col}>
+                                <div className="chip-cell">
+                                  {vals.map((v) => (
+                                    <span key={v} className={`meta-chip ${col === 'locks' ? 'lock' : ''}`}>
+                                      {v}
+                                      <button
+                                        type="button"
+                                        className="chip-x"
+                                        onClick={() =>
+                                          updateCell(
+                                            block,
+                                            rIdx,
+                                            col,
+                                            vals.filter((x) => x !== v)
+                                          )
+                                        }
+                                      >
+                                        <X size={10} />
+                                      </button>
+                                    </span>
                                   ))}
-                                </select>
-                              ) : (
-                                <input
-                                  type="text"
-                                  className="chip-input"
-                                  placeholder="+ value + Enter"
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault();
-                                      const v = (e.target as HTMLInputElement).value.trim();
-                                      if (v && !vals.includes(v)) {
-                                        updateCell(block, rIdx, col, [...vals, v]);
-                                        (e.target as HTMLInputElement).value = '';
-                                      }
-                                    }
-                                  }}
-                                />
+                                  {options.length > 0 ? (
+                                    <select
+                                      className="chip-select"
+                                      value=""
+                                      onChange={(e) => {
+                                        if (e.target.value) {
+                                          updateCell(block, rIdx, col, [...vals, e.target.value]);
+                                        }
+                                      }}
+                                    >
+                                      <option value="">+ add</option>
+                                      {options.map((opt) => (
+                                        <option key={opt} value={opt}>
+                                          {opt}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      className="chip-input"
+                                      placeholder="+ value + Enter"
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          const v = (e.target as HTMLInputElement).value.trim();
+                                          if (v && !vals.includes(v)) {
+                                            updateCell(block, rIdx, col, [...vals, v]);
+                                            (e.target as HTMLInputElement).value = '';
+                                          }
+                                        }
+                                      }}
+                                    />
+                                  )}
+                                </div>
+                              </td>
+                            );
+                          }
+
+                          return (
+                            <td key={col}>
+                              <input
+                                type="text"
+                                className="cell-input"
+                                value={row[col] == null ? '' : String(row[col])}
+                                onChange={(e) => updateCell(block, rIdx, col, e.target.value)}
+                              />
+                            </td>
+                          );
+                        })}
+                        <td>
+                          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                            <button
+                              type="button"
+                              className={`icon-btn ${isExpanded ? 'active' : ''}`}
+                              title="Edit matrix row parameters with template assistant"
+                              onClick={() => setExpandedRow(isExpanded ? null : rowKey)}
+                            >
+                              <SlidersHorizontal size={13} />
+                            </button>
+                            <button
+                              className="icon-btn danger"
+                              title="Delete row"
+                              onClick={() => deleteRow(block, rIdx)}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                      {isExpanded && (
+                        <tr>
+                          <td colSpan={block.columns.length + 1} style={{ padding: 12, background: 'rgba(15, 23, 42, 0.7)' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                              <strong style={{ fontSize: 12 }}>
+                                Parameter Assistant: <code>{String(row.name || `row ${rIdx + 1}`)}</code>
+                                {tplParams.length > 0 && (
+                                  <span className="muted small" style={{ marginLeft: 8 }}>
+                                    ({tplParams.length} parameter(s) from <code>{block.templateName}</code>)
+                                  </span>
+                                )}
+                              </strong>
+                              <button type="button" className="btn-ghost small" onClick={() => setExpandedRow(null)}>
+                                Close
+                              </button>
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
+                              {tplParams.map((p) => {
+                                const cur = row[p.name];
+                                return (
+                                  <label key={p.name} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+                                    <span>
+                                      <strong>{p.displayName || p.name}</strong>{' '}
+                                      <span className="muted small">({p.values?.length ? 'enum' : p.type})</span>
+                                    </span>
+                                    {p.type === 'boolean' ? (
+                                      <select
+                                        className="cell-input"
+                                        value={cur === undefined ? '' : String(cur)}
+                                        onChange={(e) => {
+                                          const v = e.target.value;
+                                          updateCell(block, rIdx, p.name, v === '' ? '' : v === 'true');
+                                        }}
+                                      >
+                                        <option value="">(default{p.default !== undefined ? `: ${String(p.default)}` : ''})</option>
+                                        <option value="true">true</option>
+                                        <option value="false">false</option>
+                                      </select>
+                                    ) : p.values && p.values.length > 0 ? (
+                                      <select
+                                        className="cell-input"
+                                        value={cur == null ? '' : String(cur)}
+                                        onChange={(e) => updateCell(block, rIdx, p.name, e.target.value)}
+                                      >
+                                        <option value="">(default{p.default !== undefined ? `: ${String(p.default)}` : ''})</option>
+                                        {p.values.map((opt) => (
+                                          <option key={opt} value={opt}>
+                                            {opt}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ) : p.type === 'number' ? (
+                                      <input
+                                        type="number"
+                                        className="cell-input"
+                                        placeholder={p.default !== undefined ? String(p.default) : ''}
+                                        value={cur == null ? '' : String(cur)}
+                                        onChange={(e) => updateCell(block, rIdx, p.name, e.target.value === '' ? '' : Number(e.target.value))}
+                                      />
+                                    ) : (
+                                      <input
+                                        type="text"
+                                        className="cell-input"
+                                        placeholder={p.default !== undefined ? String(p.default) : ''}
+                                        value={cur == null ? '' : String(cur)}
+                                        onChange={(e) => updateCell(block, rIdx, p.name, e.target.value)}
+                                      />
+                                    )}
+                                  </label>
+                                );
+                              })}
+                              {extraCols.includes('demands') && (
+                                <div style={{ gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', fontSize: 12 }}>
+                                  <span className="muted">Quick demands:</span>
+                                  {DEMAND_PRESETS.map((preset) => {
+                                    const vals = toStringArray(row.demands);
+                                    const active = vals.includes(preset);
+                                    return (
+                                      <button
+                                        key={preset}
+                                        type="button"
+                                        className={`meta-chip ${active ? 'lock' : ''}`}
+                                        style={{ cursor: 'pointer' }}
+                                        onClick={() =>
+                                          updateCell(
+                                            block,
+                                            rIdx,
+                                            'demands',
+                                            active ? vals.filter((x) => x !== preset) : [...vals, preset]
+                                          )
+                                        }
+                                      >
+                                        {active ? '✓ ' : '+ '}
+                                        {preset}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               )}
                             </div>
                           </td>
-                        );
-                      }
-
-                      return (
-                        <td key={col}>
-                          <input
-                            type="text"
-                            className="cell-input"
-                            value={row[col] == null ? '' : String(row[col])}
-                            onChange={(e) => updateCell(block, rIdx, col, e.target.value)}
-                          />
-                        </td>
-                      );
-                    })}
-                    <td>
-                      <button
-                        className="icon-btn danger"
-                        title="Delete row"
-                        onClick={() => deleteRow(block, rIdx)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>
