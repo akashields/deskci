@@ -510,3 +510,82 @@ stages:
 		t.Fatalf("expected issues capped at %d, got %d", maxPersistedIssuesPerJob, len(jr.Issues))
 	}
 }
+
+func TestDuplicateLeaseDoesNotRequeueOrClobberOwner(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	yml := `
+name: Duplicate Lease Test
+stages:
+  - stage: Build
+    jobs:
+      - job: Build_Qnxt_DataServices
+        steps: [{ pwsh: echo data }]
+`
+	pFile := filepath.Join(dir, "deskci.yml")
+	if err := os.WriteFile(pFile, []byte(yml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	eng := NewEngine(st, "http://127.0.0.1:5050", pFile, dir)
+	s1 := &mockSender{}
+	s2 := &mockSender{}
+	eng.RegisterAgent(s1, protocol.RegisterPayload{
+		AgentID: "2e1b1f73", Name: "k8s-windows-07d2a44f", OS: "windows", Arch: "amd64", Slots: 1, Ephemeral: true,
+	})
+	eng.RegisterAgent(s2, protocol.RegisterPayload{
+		AgentID: "other999", Name: "k8s-windows-4fc4a09d", OS: "windows", Arch: "amd64", Slots: 1, Ephemeral: true,
+	})
+
+	run, err := eng.StartRun(StartRunRequest{PipelineFile: pFile, WorkspaceDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Determine whichever agent won the single authoritative lease
+	getJob := func() store.JobRunRecord {
+		jobs, err := st.GetJobRuns(run.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return jobs[0]
+	}
+	owner := getJob()
+	if owner.Status != "leased" || owner.AgentID == "" {
+		t.Fatalf("expected single authoritative lease, got %+v", owner)
+	}
+	nonOwnerID := "other999"
+	if owner.AgentID == nonOwnerID {
+		nonOwnerID = "2e1b1f73"
+	}
+
+	// 1. Rejection from non-owner agent MUST be ignored (no requeue, no owner change, no error).
+	eng.HandleLeaseAck(protocol.LeaseAckPayload{
+		AgentID: nonOwnerID, RunID: run.ID, JobID: "Build_Qnxt_DataServices", SlotIndex: 0, Accepted: false, ErrorMsg: "duplicate",
+	})
+	after1 := getJob()
+	if after1.Status != "leased" || after1.AgentID != owner.AgentID || after1.ErrorMsg != "" {
+		t.Fatalf("non-owner rejection clobbered lease: before=%+v after=%+v", owner, after1)
+	}
+
+	// 2. "job already active" from owning agent MUST be treated as idempotent accept, NOT requeue.
+	eng.HandleLeaseAck(protocol.LeaseAckPayload{
+		AgentID: owner.AgentID, RunID: run.ID, JobID: "Build_Qnxt_DataServices", SlotIndex: 0, Accepted: false, ErrorMsg: "job already active on agent",
+	})
+	after2 := getJob()
+	if after2.Status != "leased" || after2.AgentID != owner.AgentID || after2.ErrorMsg != "" {
+		t.Fatalf("already-active duplicate requeued owner's job: %+v", after2)
+	}
+
+	// 3. First step transitions to running cleanly under the same owner.
+	eng.HandleStepUpdate(protocol.StepUpdatePayload{RunID: run.ID, JobID: "Build_Qnxt_DataServices", StepIndex: 0, Status: "running"})
+	after3 := getJob()
+	if after3.Status != "running" || after3.AgentID != owner.AgentID {
+		t.Fatalf("expected running under authoritative owner %s, got %+v", owner.AgentID, after3)
+	}
+}

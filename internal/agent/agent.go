@@ -204,14 +204,16 @@ func (a *Agent) connectAndServe(ctx context.Context) error {
 			_, alreadyActive := a.active[key]
 			a.mu.Unlock()
 			if alreadyActive {
-				log.Printf("[agent %s] rejecting duplicate lease for %s/%s (slot %d)", a.cfg.Name, job.RunID, job.JobID, job.SlotIndex)
+				// Idempotent duplicate delivery of an already-running job on this agent:
+				// do NOT send accepted=false (which previously triggered a requeue storm!).
+				log.Printf("[agent %s] WARN duplicate lease ignored (already active): runId=%s jobId=%s slot=%d agentId=%s", a.cfg.Name, job.RunID, job.JobID, job.SlotIndex, a.id)
 				_ = a.send(protocol.MsgLeaseAck, protocol.LeaseAckPayload{
 					AgentID:   a.id,
 					RunID:     job.RunID,
 					JobID:     job.JobID,
 					SlotIndex: job.SlotIndex,
-					Accepted:  false,
-					ErrorMsg:  "job already active on agent",
+					Accepted:  true,
+					ErrorMsg:  "duplicate lease ignored; job already active on agent",
 				})
 				continue
 			}

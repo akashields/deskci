@@ -270,7 +270,8 @@ func (e *Engine) requeueLeasedJobLocked(runID, jobID, reason string, now time.Ti
 }
 
 // HandleLeaseAck records agent acceptance of a leased job, or immediately releases
-// and requeues it if the agent rejected the lease.
+// and requeues it ONLY if the authoritative current owner explicitly rejected the lease.
+// Duplicate/stale rejections from non-owner agents or "already active" duplicates are ignored.
 func (e *Engine) HandleLeaseAck(p protocol.LeaseAckPayload) {
 	if p.RunID == "" || p.JobID == "" {
 		return
@@ -279,9 +280,49 @@ func (e *Engine) HandleLeaseAck(p protocol.LeaseAckPayload) {
 	now := time.Now().UTC()
 
 	e.mu.Lock()
+	ar, ok := e.runs[p.RunID]
+	if !ok {
+		e.mu.Unlock()
+		log.Printf("[scheduler] WARN lease_ack ignored (run missing) runId=%s jobId=%s candidateAgentId=%s action=ignore", p.RunID, p.JobID, p.AgentID)
+		return
+	}
+	jr, ok := ar.jobs[p.JobID]
+	if !ok {
+		e.mu.Unlock()
+		log.Printf("[scheduler] WARN lease_ack ignored (job missing) runId=%s jobId=%s candidateAgentId=%s action=ignore", p.RunID, p.JobID, p.AgentID)
+		return
+	}
+
+	dbBefore := jr.Status
+	ownerID := jr.AgentID
+
+	// Ignore any ack from an agent that does not own the active lease.
+	if p.AgentID != "" && ownerID != "" && p.AgentID != ownerID {
+		e.mu.Unlock()
+		log.Printf("[scheduler] WARN lease_ack ignored (non-owner) runId=%s jobId=%s candidateAgentId=%s currentOwnerAgentId=%s slotIndex=%d accepted=%v action=ignore dbBefore=%s dbAfter=%s reason=%q",
+			p.RunID, p.JobID, p.AgentID, ownerID, p.SlotIndex, p.Accepted, dbBefore, dbBefore, p.ErrorMsg)
+		return
+	}
+
 	if !p.Accepted {
+		// If job is already running or already completed, never requeue it on a late/duplicate rejection.
+		if jr.Status != "leased" {
+			e.mu.Unlock()
+			log.Printf("[scheduler] WARN lease_ack reject ignored (not leased) runId=%s jobId=%s candidateAgentId=%s currentOwnerAgentId=%s action=ignore dbBefore=%s dbAfter=%s reason=%q",
+				p.RunID, p.JobID, p.AgentID, ownerID, dbBefore, dbBefore, p.ErrorMsg)
+			return
+		}
+		// Never requeue if the owning agent says the job is already active on it.
+		if strings.Contains(strings.ToLower(p.ErrorMsg), "already active") {
+			e.leaseAcked[key] = true
+			e.mu.Unlock()
+			log.Printf("[scheduler] WARN lease_ack already-active treated as accepted: runId=%s jobId=%s candidateAgentId=%s currentOwnerAgentId=%s action=ignore dbBefore=%s dbAfter=%s",
+				p.RunID, p.JobID, p.AgentID, ownerID, dbBefore, dbBefore)
+			return
+		}
 		reason := fmt.Sprintf("agent %s rejected lease (slot %d): %s — requeuing", p.AgentID, p.SlotIndex, p.ErrorMsg)
-		log.Printf("[scheduler] %s/%s: %s", p.RunID, p.JobID, reason)
+		log.Printf("[scheduler] lease_ack rejected runId=%s jobId=%s candidateAgentId=%s currentOwnerAgentId=%s slotIndex=%d action=reject dbBefore=%s dbAfter=queued reason=%q",
+			p.RunID, p.JobID, p.AgentID, ownerID, p.SlotIndex, dbBefore, p.ErrorMsg)
 		evts := e.requeueLeasedJobLocked(p.RunID, p.JobID, reason, now)
 		e.dispatchLocked()
 		e.mu.Unlock()
@@ -290,11 +331,20 @@ func (e *Engine) HandleLeaseAck(p protocol.LeaseAckPayload) {
 		}
 		return
 	}
-	if ar, ok := e.runs[p.RunID]; ok {
-		if jr, ok := ar.jobs[p.JobID]; ok && jr.Status == "leased" && (jr.AgentID == p.AgentID || p.AgentID == "") {
-			e.leaseAcked[key] = true
-			log.Printf("[scheduler] lease accepted by %s for %s/%s (slot %d)", jr.AgentName, p.RunID, p.JobID, jr.SlotIndex)
+
+	if jr.Status == "leased" {
+		e.leaseAcked[key] = true
+		if jr.ErrorMsg != "" {
+			jr.ErrorMsg = ""
+			_ = retryDBWrite(fmt.Sprintf("clear error %s/%s", p.RunID, p.JobID), func() error {
+				return e.store.UpdateJobRun(jr)
+			})
 		}
+		log.Printf("[scheduler] lease_ack accepted runId=%s jobId=%s candidateAgentId=%s currentOwnerAgentId=%s slotIndex=%d action=accept dbBefore=%s dbAfter=%s",
+			p.RunID, p.JobID, p.AgentID, ownerID, jr.SlotIndex, dbBefore, jr.Status)
+	} else {
+		log.Printf("[scheduler] WARN lease_ack late/duplicate accept ignored runId=%s jobId=%s candidateAgentId=%s currentOwnerAgentId=%s action=ignore dbBefore=%s dbAfter=%s",
+			p.RunID, p.JobID, p.AgentID, ownerID, dbBefore, dbBefore)
 	}
 	e.mu.Unlock()
 }
@@ -1760,6 +1810,7 @@ func (e *Engine) dispatchLocked() {
 			jr.AgentName = ag.record.Name
 			jr.SlotIndex = slotIdx
 			jr.StartedAt = &now
+			jr.ErrorMsg = ""
 			_ = e.store.UpdateJobRun(jr)
 
 			ag.activeSlots[slotIdx] = leaseKey
