@@ -198,6 +198,34 @@ func (e *Engine) CheckStaleLeases(now time.Time) int {
 	}
 
 	if len(stale) == 0 {
+		// Also wake dispatchLocked() if any running run has a queued job whose
+		// broker lease cooldown has expired (e.g., after orchestrator restart or
+		// ephemeral Kubernetes pod disconnect with zero matching agents online).
+		hasReadyQueued := false
+		for runID, ar := range e.runs {
+			if ar.record.Status != "running" {
+				continue
+			}
+			for jid, jr := range ar.jobs {
+				if jr.Status != "queued" {
+					continue
+				}
+				spec := ar.pipeline.Jobs[jid]
+				if !strings.EqualFold(spec.Sources, "sync") {
+					continue
+				}
+				if lastReq, hasPending := e.brokerLeases[runID+":"+jid]; !hasPending || !now.Before(lastReq) {
+					hasReadyQueued = true
+					break
+				}
+			}
+			if hasReadyQueued {
+				break
+			}
+		}
+		if hasReadyQueued {
+			e.dispatchLocked()
+		}
 		e.mu.Unlock()
 		return 0
 	}
@@ -952,6 +980,10 @@ func (e *Engine) RetryFailed(runID string) (*store.RunRecord, error) {
 		if jr.Status == "succeeded" {
 			continue
 		}
+		leaseKey := runID + ":" + jid
+		delete(e.brokerLeases, leaseKey)
+		delete(e.leasedAt, leaseKey)
+		delete(e.leaseAcked, leaseKey)
 		jr.Status = "pending"
 		jr.Attempt++
 		jr.AgentID = ""
@@ -1042,6 +1074,10 @@ func (e *Engine) RetryJob(runID, jobID string, fromStep int) (*store.RunRecord, 
 		if jid != jobID && (jr.Status == "succeeded" || jr.Status == "running" || jr.Status == "leased") {
 			continue
 		}
+		leaseKey := runID + ":" + jid
+		delete(e.brokerLeases, leaseKey)
+		delete(e.leasedAt, leaseKey)
+		delete(e.leaseAcked, leaseKey)
 		jr.Status = "pending"
 		jr.Attempt++
 		jr.AgentID = ""
